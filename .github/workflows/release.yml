@@ -1,8 +1,12 @@
 name: Build desktop installers
-# Native compilation and large downloads happen only after a manual request.
+# Native compilation and large downloads happen only after a manual request:
+# either "Run workflow" in the Actions tab, or pushing a tag named build-*.
 # Publishes workflow artifacts, never a public GitHub Release automatically.
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'build-*'
 permissions:
   contents: read
 jobs:
