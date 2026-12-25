@@ -8,9 +8,10 @@ are unsigned test builds; do not describe them as a production release yet.
 
 1. Use the updated code on the installer branch or merge its pull request.
 2. In GitHub Actions, select **Build desktop installers** (`release.yml`).
-3. Choose the branch and select **Run workflow**. Or push a tag named `build-*`
-   (for example `git tag build-2 && git push origin build-2`) to start the same
-   build. Either way this starts a lengthy native build.
+3. Choose the branch and select **Run workflow**. Or start the same build by
+   pushing a tag named `build-*` (e.g. `git tag build-2 && git push origin build-2`)
+   or by pushing to the `build-installers` branch
+   (`git push origin HEAD:build-installers`). This starts a lengthy native build.
 4. The workflow builds the recorder and model-setup helper from the same commit,
    bundles the native runtime libraries, builds pinned LGPL FFmpeg, and packages
    Electron, JavaScript dependencies, and the desktop setup screen together.
