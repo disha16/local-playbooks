@@ -45,7 +45,11 @@ jobs:
       - name: Build recorder and model setup helper
         working-directory: engine
         shell: bash
-        run: cargo build --release -p screenpipe-engine --bin playbooks-capture --bin playbooks-prepare-models --no-default-features --features ${{ matrix.features }} --target ${{ matrix.target }}
+        # Git Bash ships its own /usr/bin/link.exe, which shadows Microsoft's
+        # linker once msvc-dev-cmd sets up the MSVC environment. Remove it.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then rm -f /usr/bin/link.exe; fi
+          cargo build --release -p screenpipe-engine --bin playbooks-capture --bin playbooks-prepare-models --no-default-features --features ${{ matrix.features }} --target ${{ matrix.target }}
       - name: Stage executables and linked libraries
         shell: bash
         run: |
