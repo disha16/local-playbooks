@@ -16,7 +16,7 @@ cd ffmpeg-7.1.2
 extra=()
 exesuf=
 case "$(uname -s)" in MINGW*|MSYS*) extra+=(--target-os=mingw32 --arch=x86_64 --cc=gcc --extra-ldflags=-static); exesuf=.exe;; esac
-./configure --disable-autodetect --disable-gpl --disable-nonfree --disable-doc --disable-debug --disable-shared --enable-static --disable-ffplay "${extra[@]}"
+./configure --disable-autodetect --disable-gpl --disable-nonfree --disable-doc --disable-debug --disable-shared --enable-static --disable-ffplay ${extra[@]+"${extra[@]}"}
 # On Windows the make target carries the .exe suffix.
 make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" "ffmpeg$exesuf"
 if [[ -f ffmpeg.exe ]]; then cp ffmpeg.exe "$root/engine-bin/${LP_PLATFORM:?Set LP_PLATFORM first}/ffmpeg.exe"; else cp ffmpeg "$root/engine-bin/${LP_PLATFORM:?Set LP_PLATFORM first}/ffmpeg"; fi
