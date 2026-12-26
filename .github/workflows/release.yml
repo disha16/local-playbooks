@@ -17,12 +17,16 @@ jobs:
     uses: ./.github/workflows/engine.yml
   package:
     needs: capture
+    # Package each platform whose engine built, even if the other platform's
+    # engine failed (e.g. GitHub had no free Mac runner). A platform without an
+    # engine fails at the download step without blocking the other.
+    if: ${{ !cancelled() }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-14
             platform: darwin-arm64
             targetFlag: mac
             arch: arm64
