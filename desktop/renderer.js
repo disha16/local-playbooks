@@ -11,7 +11,7 @@ function progress(message,error=false){$('progress').textContent=message;$('prog
 async function work(fn){if(busy)return;busy=true;controls();try{await fn();}catch(error){progress(error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/,''),true);}finally{busy=false;controls();}}
 async function refresh(){
   const info=await window.playbooks.setupStatus();ready=info.state?.completed===true&&info.preflight.ok;
-  $('checks').replaceChildren(...info.preflight.checks.map(check=>{const p=document.createElement('p');p.textContent=`${check.ok?'✓':'✗'} ${check.label}${check.detail?': '+check.detail:''}`;if(!check.ok)p.className='check-failed';return p;}));
+  $('checks').replaceChildren(...info.preflight.checks.map(check=>{const p=document.createElement('p');p.textContent=`${check.ok?(check.warn?'⚠':'✓'):'✗'} ${check.label}${check.detail?': '+check.detail:''}`;if(!check.ok)p.className='check-failed';return p;}));
   $('setup').dataset.preflight=info.preflight.ok?'true':'';
   $('setup').textContent=ready?'Recheck installed models…':'Download models and finish setup…';
   $('memory').textContent=`${info.preflight.memoryGB} GB RAM detected. Local AI speed depends on this computer.`;

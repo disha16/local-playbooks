@@ -4,7 +4,10 @@ import path from 'node:path';
 import os from 'node:os';
 
 export const SETUP_SCHEMA = 1;
+// Recommended free space (models + room for recordings), and the hard minimum
+// below which the models themselves (~3 GB without audio) won't fit.
 export const MIN_DISK_BYTES = 8 * 1024 ** 3;
+export const HARD_MIN_DISK_BYTES = 4 * 1024 ** 3;
 export const SETUP_PHASES = ['privacy', 'summary', 'audio'];
 export function validateSetupState(value) {
   return value?.schema === SETUP_SCHEMA && typeof value.components === 'object' && value.components !== null;
@@ -35,7 +38,10 @@ export async function preflight({dataDir, binary, helper, ffmpeg, platform=proce
   } catch { checks.push({label:'Local storage is writable',ok:false,detail:'This account cannot save app data. Ask the computer owner.'}); }
   try {
     const stats=await diskStat(dataDir); const bytes=Number(stats.bavail)*Number(stats.bsize);
-    checks.push({label:'Space for local models',ok:bytes>=MIN_DISK_BYTES,detail:`${(bytes/1024**3).toFixed(1)} GB free; allow at least 8 GB, plus recording space.`});
+    const gb=(bytes/1024**3).toFixed(1);
+    if(bytes>=MIN_DISK_BYTES) checks.push({label:'Space for local models',ok:true,detail:`${gb} GB free`});
+    else if(bytes>=HARD_MIN_DISK_BYTES) checks.push({label:'Space for local models',ok:true,warn:true,detail:`${gb} GB free. Enough to start; leave audio off and free more space for longer recordings (8 GB recommended).`});
+    else checks.push({label:'Space for local models',ok:false,detail:`${gb} GB free; at least 4 GB is needed (8 GB recommended).`});
   } catch { checks.push({label:'Space for local models',ok:false,detail:'Free space could not be checked.'}); }
   return {ok:checks.every(c=>c.ok),checks,memoryGB:Math.round(os.totalmem()/1024**3)};
 }
