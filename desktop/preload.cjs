@@ -1,5 +1,6 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('playbooks',{
+  aiGet:()=>ipcRenderer.invoke('ai-get'),aiSave:config=>ipcRenderer.invoke('ai-save',config),aiTest:()=>ipcRenderer.invoke('ai-test'),
   setupStatus:()=>ipcRenderer.invoke('setup-status'),setup:options=>ipcRenderer.invoke('setup-run',options),
   permissions:()=>ipcRenderer.invoke('permissions'),openPermission:kind=>ipcRenderer.invoke('open-permissions',kind),
   start:options=>ipcRenderer.invoke('capture-start',options),stop:()=>ipcRenderer.invoke('capture-stop'),status:()=>ipcRenderer.invoke('capture-status'),

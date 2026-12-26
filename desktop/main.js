@@ -1,4 +1,4 @@
-import {app,BrowserWindow,ipcMain,dialog,shell,session,systemPreferences} from 'electron';
+import {app,BrowserWindow,ipcMain,dialog,shell,session,systemPreferences,safeStorage} from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -8,6 +8,7 @@ import {CaptureManager,captureDirectory} from '../src/desktop-capture.js';
 import {createNameDetector,redactNames} from '../src/names.js';
 import {run} from '../src/pipeline.js';
 import {runMap} from '../src/processmap/index.js';
+import {PROVIDERS,DEFAULT_AI_CONFIG,validateAiConfig,createRemoteEngine} from '../src/llm/providers.js';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const userData=path.join(app.getPath('appData'),'LocalPlaybooks');
@@ -21,6 +22,32 @@ const modelEnvironment={
 };
 Object.assign(process.env,modelEnvironment);
 const outputDir=path.join(payload,'reports');
+// Summary AI choice. The API key is encrypted with the OS keychain (safeStorage)
+// and never sent to the window.
+const aiFile=path.join(payload,'ai.json'),aiKeyFile=path.join(payload,'ai-key.bin');
+async function readAi(){
+  let config=DEFAULT_AI_CONFIG;
+  try{config=validateAiConfig(JSON.parse(await fs.readFile(aiFile,'utf8')));}catch{}
+  let apiKey=null;
+  try{const raw=await fs.readFile(aiKeyFile);apiKey=safeStorage.isEncryptionAvailable()?safeStorage.decryptString(raw):null;}catch{}
+  return {config,apiKey};
+}
+async function saveAi(input,apiKey){
+  const config=validateAiConfig(input);
+  await fs.mkdir(payload,{recursive:true,mode:0o700});
+  await fs.writeFile(aiFile,JSON.stringify(config),{mode:0o600});
+  if(apiKey){
+    if(!safeStorage.isEncryptionAvailable())throw new Error('This computer cannot store the key securely.');
+    await fs.writeFile(aiKeyFile,safeStorage.encryptString(String(apiKey).trim()),{mode:0o600});
+  }
+  if(!PROVIDERS[config.provider].needsKey&&config.provider!=='custom')await fs.rm(aiKeyFile,{force:true});
+  return config;
+}
+async function summaryEngine({allowDownload=false,onProgress}={}){
+  const {config,apiKey}=await readAi();
+  if(config.provider==='local')return (await import('../src/llm/local.js')).createLocalEngine({allowDownload,onProgress});
+  return createRemoteEngine(config,{apiKey});
+}
 let window,capture,setup,busy=false,quitting=false;
 const send=(channel,data)=>{if(window&&!window.isDestroyed())window.webContents.send(channel,data);};
 const guarded=fn=>async(event,...args)=>{
@@ -70,8 +97,8 @@ app.whenReady().then(async()=>{
       try{await detector('Alice Smith lives at 12 Example Road.');}finally{await detector.close();}
     },
     prepareSummary:async()=>{
-      const {createLocalEngine}=await import('../src/llm/local.js');
-      const engine=await createLocalEngine({allowDownload:true,onProgress:p=>{
+      // Built-in: download the model. Ollama / API key: just check the connection.
+      const engine=await summaryEngine({allowDownload:true,onProgress:p=>{
         if(p.totalSize>0)send('setup-progress',{phase:'summary',status:'running',percent:Math.round(p.downloadedSize/p.totalSize*100)});
       }});
       try{await engine.complete('Reply with one word.','Say OK.');}finally{await engine.close();}
@@ -79,11 +106,33 @@ app.whenReady().then(async()=>{
     prepareAudio:()=>runAudioSetup(files.helper,directory)
   });
   session.defaultSession.webRequest.onBeforeRequest((details,callback)=>callback({cancel:!details.url.startsWith('file:')&&!details.url.startsWith('devtools:')}));
+  ipcMain.handle('ai-get',guarded(async()=>{
+    const {config,apiKey}=await readAi();
+    return {config,hasKey:Boolean(apiKey),providers:Object.fromEntries(Object.entries(PROVIDERS).map(([id,p])=>[id,{label:p.label,url:p.url||'',model:p.model||'',needsKey:p.needsKey,leavesComputer:p.leavesComputer}]))};
+  }));
+  ipcMain.handle('ai-save',guarded(exclusive(async input=>{
+    const previous=await readAi();
+    const config=await saveAi(input,input?.apiKey||null);
+    // A saved choice changes what setup must prepare, so re-run the summary check.
+    if(JSON.stringify(previous.config)!==JSON.stringify(config)||input?.apiKey){
+      const state=await setup.status();if(state?.components?.summary){delete state.components.summary;state.completed=false;await fs.writeFile(path.join(payload,'setup.json'),JSON.stringify(state,null,2),{mode:0o600});}
+    }
+    return {config};
+  })));
+  ipcMain.handle('ai-test',guarded(exclusive(async()=>{
+    const {config}=await readAi();
+    if(config.provider==='local')return {ok:true,message:'Built-in model is checked during setup.'};
+    const engine=await summaryEngine();
+    try{const reply=await engine.complete('Reply with one word.','Say OK.');return {ok:true,message:`Connected to ${engine.name}. It replied: “${reply.trim().slice(0,40)}”`};}
+    finally{await engine.close();}
+  })));
   ipcMain.handle('setup-status',guarded(async()=>({state:await setup.status(),preflight:await check(),permissions:permissions(),outputDir})));
   ipcMain.handle('setup-run',guarded(exclusive(async options=>{
     if(!(await check()).ok)throw new Error('Resolve the computer checks before downloading models.');
+    const {config}=await readAi();
+    const builtIn=config.provider==='local';
     const answer=await dialog.showMessageBox(window,{type:'question',buttons:['Cancel','Download and set up'],cancelId:0,defaultId:0,
-      message:'Prepare Local Playbooks on this computer?',detail:'Downloads several GB of local AI models and checks them. No screen or microphone recording takes place. The default Llama model has Meta’s separate model terms. Only continue if you may install software on this computer.'});
+      message:'Prepare Local Playbooks on this computer?',detail:(builtIn?'Downloads local AI models (about 3 GB, more with audio) and checks them. The built-in Llama model has Meta’s separate model terms. ':`Downloads the name-hiding model (about 1 GB${options?.audio!==false?', plus audio models':''}) and checks your ${PROVIDERS[config.provider].label.replace(/ \(.*\)$/,'')} connection. `)+'No screen or microphone recording takes place. Only continue if you may install software on this computer.'});
     if(answer.response!==1)return {cancelled:true};
     return {state:await setup.run({audio:options?.audio!==false})};
   })));
@@ -113,7 +162,7 @@ app.whenReady().then(async()=>{
     if(!detector)throw new Error('Privacy Filter is missing. Run setup again.');
     let engine;
     try{
-      if(options.mode!=='map')engine=await(await import('../src/llm/local.js')).createLocalEngine({allowDownload:false});
+      if(options.mode!=='map')engine=await summaryEngine();
       const result=await capture.withHistory(async({baseUrl,headers})=>{
         const common={start,end,screenpipeUrl:baseUrl,headers,onStep:message=>send('progress',message)};
         return options.mode==='map'?runMap({...common,by:'app'}):run({...common,mode:options.mode,engine,nameDetector:detector});
