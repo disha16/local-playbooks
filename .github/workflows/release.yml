@@ -80,6 +80,15 @@ jobs:
       - run: npm run bundle:check
       - name: Build the installer
         run: npx --no-install electron-builder --${{ matrix.targetFlag }} --${{ matrix.arch }} --publish never
+      # App code only (app.asar). When the engine, FFmpeg and dependencies are
+      # unchanged, testers can swap this one file instead of reinstalling.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-code-${{ matrix.platform }}
+          path: |
+            dist/mac-arm64/Local Playbooks.app/Contents/Resources/app.asar
+            dist/win-unpacked/resources/app.asar
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.platform }}

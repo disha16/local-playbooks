@@ -91,3 +91,19 @@ workflow YAML, and installer configuration are checked separately.
 Still required: compile the Rust helper/engine, run Electron, download real models,
 install on fresh Windows/Mac machines, verify permissions and cleanup, inspect
 native dependency notices, and test the exact signed release binaries.
+
+## Updating a test install without reinstalling
+
+If only the app's code changed (not the capture engine, FFmpeg or dependencies),
+each build also publishes `app-code-<platform>`, containing just `app.asar`.
+
+On a Mac, unzip it to your Downloads folder, then in Terminal:
+
+```sh
+cp ~/Downloads/app-code-darwin-arm64/app.asar "/Applications/Local Playbooks.app/Contents/Resources/app.asar"
+xattr -dr com.apple.quarantine "/Applications/Local Playbooks.app"
+codesign --force --deep --sign - "/Applications/Local Playbooks.app"
+```
+
+Downloaded models and recordings live in `~/Library/Application Support/LocalPlaybooks`
+and are kept across reinstalls and updates.
