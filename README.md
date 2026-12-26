@@ -147,5 +147,13 @@ Code map:
 
 ## Roadmap
 
+- **One engine, small app (before launch).** Today there are two halves: the Rust
+  capture engine, plus Node.js for summaries, the built-in AI model and name
+  hiding. The Node half is why the app uses Electron (which bundles its own
+  Chrome, ~100 MB). The Rust engine already includes an ONNX runtime like the one
+  the names model uses, so move summaries and name hiding into the engine, drop
+  Node, and switch the window to Tauri (uses the system web view). Target: a
+  60–80 MB app instead of ~300 MB, one language. About a week of work; do it after
+  the product is validated, before Product Hunt.
 - Scheduled daily summary
 - Export playbooks to Notion / Google Docs
