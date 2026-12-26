@@ -37,6 +37,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine -> target
+          # Separate cache per runner image: build-script outputs embed
+          # toolchain paths (e.g. Xcode version) that break on another image.
+          key: ${{ matrix.os }}
       - name: Install Mac tools
         if: runner.os == 'macOS'
         run: brew install pkg-config nasm
