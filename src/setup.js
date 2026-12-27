@@ -8,6 +8,8 @@ export const SETUP_SCHEMA = 1;
 // below which the models themselves (~3 GB without audio) won't fit.
 export const MIN_DISK_BYTES = 8 * 1024 ** 3;
 export const HARD_MIN_DISK_BYTES = 4 * 1024 ** 3;
+// With Ollama or an API key only the ~1 GB name-hiding model is downloaded.
+export const HARD_MIN_DISK_BYTES_REMOTE_AI = 2 * 1024 ** 3;
 export const SETUP_PHASES = ['privacy', 'summary', 'audio'];
 export function validateSetupState(value) {
   return value?.schema === SETUP_SCHEMA && typeof value.components === 'object' && value.components !== null;
@@ -23,7 +25,7 @@ async function saveState(file, state) {
   await fs.rename(temporary, file);
 }
 export async function preflight({dataDir, binary, helper, ffmpeg, platform=process.platform, arch=process.arch,
-  diskStat=fs.statfs, access=fs.access}={}) {
+  diskStat=fs.statfs, access=fs.access, hardMinBytes=HARD_MIN_DISK_BYTES}={}) {
   const checks = [];
   checks.push({label:'Supported computer',ok:(platform==='win32' && arch==='x64') || (platform==='darwin' && arch==='arm64'),detail:`${platform} ${arch}`});
   for (const [label, file] of [['Screen recorder',binary],['Audio model setup',helper],['Media tools',ffmpeg]]) {
@@ -40,8 +42,8 @@ export async function preflight({dataDir, binary, helper, ffmpeg, platform=proce
     const stats=await diskStat(dataDir); const bytes=Number(stats.bavail)*Number(stats.bsize);
     const gb=(bytes/1024**3).toFixed(1);
     if(bytes>=MIN_DISK_BYTES) checks.push({label:'Space for local models',ok:true,detail:`${gb} GB free`});
-    else if(bytes>=HARD_MIN_DISK_BYTES) checks.push({label:'Space for local models',ok:true,warn:true,detail:`${gb} GB free. Enough to start; leave audio off and free more space for longer recordings (8 GB recommended).`});
-    else checks.push({label:'Space for local models',ok:false,detail:`${gb} GB free; at least 4 GB is needed (8 GB recommended).`});
+    else if(bytes>=hardMinBytes) checks.push({label:'Space for local models',ok:true,warn:true,detail:`${gb} GB free. Enough to start; leave audio off and free more space for longer recordings (8 GB recommended).`});
+    else checks.push({label:'Space for local models',ok:false,detail:`${gb} GB free; at least ${Math.round(hardMinBytes/1024**3)} GB is needed (8 GB recommended).`});
   } catch { checks.push({label:'Space for local models',ok:false,detail:'Free space could not be checked.'}); }
   return {ok:checks.every(c=>c.ok),checks,memoryGB:Math.round(os.totalmem()/1024**3)};
 }

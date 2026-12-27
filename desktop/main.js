@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {SetupManager,preflight} from '../src/setup.js';
+import {HARD_MIN_DISK_BYTES,HARD_MIN_DISK_BYTES_REMOTE_AI,SetupManager,preflight} from '../src/setup.js';
 import {CaptureManager,captureDirectory} from '../src/desktop-capture.js';
 import {createNameDetector,redactNames} from '../src/names.js';
 import {run} from '../src/pipeline.js';
@@ -86,7 +86,7 @@ app.whenReady().then(async()=>{
   const directory=captureDirectory(app.isPackaged?process.resourcesPath:null);
   const suffix=process.platform==='win32'?'.exe':'';
   const files={binary:path.join(directory,`playbooks-capture${suffix}`),helper:path.join(directory,`playbooks-prepare-models${suffix}`),ffmpeg:path.join(directory,`ffmpeg${suffix}`)};
-  const check=()=>preflight({...files,dataDir:payload});
+  const check=async()=>{const {config}=await readAi();return preflight({...files,dataDir:payload,hardMinBytes:config.provider==='local'?HARD_MIN_DISK_BYTES:HARD_MIN_DISK_BYTES_REMOTE_AI});};
   capture=new CaptureManager({directory,dataDir:path.join(payload,'capture'),modelEnvironment,onState:s=>send('capture-state',s)});
   setup=new SetupManager({stateFile:path.join(payload,'setup.json'),onProgress:p=>send('setup-progress',p),
     preparePrivacy:async()=>{

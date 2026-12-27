@@ -38,3 +38,8 @@ test('preflight warns but allows setup between the hard minimum and recommended 
  const {dir}=await fixture(t);const report=await preflight({dataDir:dir,binary:'b',helper:'h',ffmpeg:'f',platform:'darwin',arch:'arm64',access:async()=>{},diskStat:async()=>({bavail:HARD_MIN_DISK_BYTES+1,bsize:1})});
  assert.equal(report.ok,true);const space=report.checks.find(c=>c.label==='Space for local models');assert.equal(space.warn,true);
 });
+
+test('preflight allows a lower minimum when the caller passes one (Ollama or API key)',async t=>{
+ const {dir}=await fixture(t);const report=await preflight({dataDir:dir,binary:'b',helper:'h',ffmpeg:'f',platform:'darwin',arch:'arm64',access:async()=>{},hardMinBytes:2*1024**3,diskStat:async()=>({bavail:3.1*1024**3,bsize:1})});
+ assert.equal(report.ok,true);
+});
