@@ -1,4 +1,4 @@
-import { sayChange } from "./changes.js";
+import { sayChange, keepsChanges, changedTo } from "./changes.js";
 
 // Writes the guide. The AI reads redacted text only; it never gets the pictures. Every
 // step comes from a recorded screen, so the AI cannot add steps that never happened.
@@ -43,13 +43,17 @@ export function toActions(moments) {
   return actions;
 }
 
-export function describeAction({ n, main: m, result }) {
+export function describeAction({ n, main: m, moments }) {
   const lines = [`Step ${n}`, `App: ${m.app}`, m.window && `Window: ${short(m.window, 80)}`];
   if (m.clicked) lines.push(`Clicked: "${m.clicked}"`);
   if (m.keys > 2) lines.push("The person typed in this window.");
-  const text = listLines(m.fresh, 450), after = listLines(result, 250);
-  if (text) lines.push(`On screen: ${text}`);
-  if (after) lines.push(`After that, the screen showed: ${after}`);
+  if (!m.clicked && m.changes?.length) lines.push(`Exact changes the person made:\n${m.changes.map((c) => `- ${sayChange(c)}`).join("\n")}`);
+  const views = moments.flatMap((x) => (x.views || [{ text: x.fresh.join("\n"), changes: x.changes || [] }]).map((v) => ({ ...v, window: x.window }))).slice(-5);
+  for (const [i, v] of views.entries()) {
+    lines.push(`Screenshot ${i + 1} of ${views.length}${v.window && v.window !== m.window ? ` (window: ${short(v.window, 80)})` : ""}:`);
+    if (v.changes.length) lines.push(`  Changed since the screenshot before: ${v.changes.map(sayChange).join("; ")}`);
+    lines.push(`  Text: ${listLines(v.text.split("\n"), Math.floor(6000 / views.length))}`);
+  }
   return lines.filter(Boolean).join("\n");
 }
 
@@ -84,6 +88,8 @@ async function askJson(engine, prompt, schema) {
 
 // These say something left the computer or was finalized, so a click on such a button must back them up.
 const FINAL = /^(send|submit|call|pay|delete|approve|cancel|confirm|place|order)\b/i;
+// A click is recorded exactly, so the AI may not claim one.
+const CLICK = /^(click|select|press|tap|choose|hit)\b/i;
 const finalWithoutClick = (said, m) => FINAL.test(said) && !(m.clicked.toLowerCase().includes(said.split(" ")[0].toLowerCase()));
 
 /** The exact edits, when they could be read off the screen. The AI is not asked to word these. */
@@ -94,6 +100,9 @@ function editStep(m) {
     : { action: `${m.keys > 2 ? "Fill in the details in" : "Update"} ${m.window ? short(m.window, 60) : m.app}`, detail: said.map((s) => `${s}.`).join(" ") };
 }
 
+/** A fragment such as "the Submit button", or an echo of these instructions, explains nothing. */
+const fullSentence = (s) => (s.split(" ").length >= 4 && /^[\p{Lu}\d“"]/u.test(s) && !/^(exact changes|step \d|screenshot \d|the screen shows)/i.test(s) ? s : "");
+
 /** What was recorded, in fixed wording, for when the AI's own wording cannot be trusted. */
 function plainStep(m, previous) {
   const lines = m.fresh.filter((l) => l !== m.window && l.length > 6 && /[a-z]/i.test(l)).slice(-3);
@@ -101,16 +110,16 @@ function plainStep(m, previous) {
   return { ...step, detail: lines.length ? `The screen shows: ${short(lines.join("; "), 200)}` : step.detail };
 }
 function plainAction(m, previous) {
-  if (m.clicked) return { action: `Select “${m.clicked}”`, detail: `In ${m.app}.` };
+  if (m.clicked) return { action: `Click “${m.clicked}”`, detail: `In ${m.app}.` };
   if (m.keys > 2) return { action: `Fill in the details in ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
   if (m.changed || (previous?.window === m.window && previous?.app === m.app && m.fresh.length)) return { action: `Update ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
   return { action: `Go to ${m.window ? short(m.window, 60) : m.app}`, detail: m.window ? `In ${m.app}.` : "" };
 }
 
 export async function writeSteps({ moments, description = "", engine, onStep = () => {} }) {
-  // Small batches keep a small model accurate and inside its reading limit.
+  // A small model words one step at a time; asked for several at once, it mixes them up.
   const budget = Math.min(engine.maxInputChars ?? 9000, 60000) - 3200;
-  const size = budget > 20000 ? 20 : 6;
+  const size = budget > 20000 ? 10 : 1;
   const batches = [];
   let batch = [], used = 0;
   for (const action of toActions(moments)) {
@@ -121,31 +130,43 @@ export async function writeSteps({ moments, description = "", engine, onStep = (
   if (batch.length) batches.push(batch);
 
   const about = description.trim() ? `The person described the task as: "${short(description.trim(), 800)}"\n\n` : "";
+  const background = about && `${about.trim()}\nThis is background for the whole task. Do not repeat it in a step.\n\n`;
   const steps = [];
   for (const [index, part] of batches.entries()) {
     onStep(batches.length > 1 ? `Writing the steps (part ${index + 1} of ${batches.length})` : "Writing the steps");
-    const worded = part.filter((p) => !editStep(p.action.main));
-    const numbers = worded.map((p) => p.action.n);
-    const prompt = `${about}Log:\n${part.map((p) => p.text).join("\n\n")}\n\nWrite one instruction for each of these steps: ${numbers.join(", ")}.
-"action" is what to do, naming the form, button or window. "detail" is one sentence saying which details to enter or check, or what appears afterwards. Use only this log.
+    const numbers = part.map((p) => p.action.n);
+    const prompt = `${background}Log:\n${part.map((p) => p.text).join("\n\n")}\n\nWrite one instruction for each of these steps: ${numbers.join(", ")}.
+"action" is what to do, naming the form, button or window. "detail" is one full sentence saying which details to enter or check, or what appears afterwards. Leave it empty if there is nothing to add. When a step lists exact changes, the instruction must be about those changes: keep every field name, old value and new value word for word. The rest of the screen text is only there to help you understand the task. Use only this log.
 Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":"..."}`).join(",")}}`;
     let written = {};
-    if (numbers.length) try { written = await askJson(engine, prompt, stepsSchema(numbers)); } catch (error) { if (!(error instanceof SyntaxError || /usable answer/.test(error.message))) throw error; }
+    try { written = await askJson(engine, prompt, stepsSchema(numbers)); } catch (error) { if (!(error instanceof SyntaxError || /usable answer/.test(error.message))) throw error; }
     for (const { action } of part) {
-      const edit = editStep(action.main);
-      if (edit) { steps.push({ ...edit, moments: action.moments, main: action.main }); continue; }
-      const w = written?.[`step_${action.n}`];
+      const w = written?.[`step_${action.n}`], edit = editStep(action.main);
+      if (edit) {
+        // The AI may word an edit, but only if every value survives. Otherwise the fixed sentence is used.
+        const said = clean(w?.action), more = fullSentence(clean(w?.detail)), all = describeAction(action), verb = said.split(" ")[0];
+        const kept = said.split(" ").length >= 2 && keepsChanges(`${said} ${more}`, action.main.changes, all) && isBacked(`${said} ${more}`, all) && !CLICK.test(said) && (!FINAL.test(said) || (/^(approve|cancel|confirm)$/i.test(verb) && changedTo(verb, action.main.changes)));
+        steps.push({ ...(kept ? { action: said, detail: more } : edit), moments: action.moments, main: action.main });
+        continue;
+      }
       // If the AI skips a step or writes nothing useful, say what was recorded instead.
       const said = clean(w?.action), same = (a, b) => a.toLowerCase().replace(/\W/g, "") === b.toLowerCase().replace(/\W/g, "");
       // A heading copied off the screen is not an instruction, unless it is the button that was clicked.
       const copied = !action.main.clicked && [action.main.window, ...action.main.fresh].some((l) => same(l, said));
-      const source = `${describeAction(action)} ${description}`, wrote = clean(w?.detail);
+      const source = describeAction(action), wrote = fullSentence(clean(w?.detail));
       // Repeating the name of the app or window explains nothing.
       const detail = [action.main.window, action.main.app, said].some((l) => l && same(l, wrote)) ? "" : wrote;
-      const good = said.split(" ").length >= 2 && !copied && isBacked(said, source) && !finalWithoutClick(said, action.main);
+      const good = !action.main.clicked && !CLICK.test(said) && said.split(" ").length >= 2 && !copied && isBacked(said, source) && !finalWithoutClick(said, action.main);
       const plain = plainStep(action.main, steps.at(-1)?.main);
       steps.push({ action: good ? said : plain.action, detail: detail && isBacked(detail, source) ? detail : plain.detail, moments: action.moments, main: action.main });
     }
+  }
+
+  // Clicks on nothing readable can repeat the same instruction for the same window. Say it once.
+  for (let i = steps.length - 1; i > 0; i--) {
+    const step = steps[i], previous = steps[i - 1];
+    if (step.action !== previous.action || step.main.key !== previous.main.key || step.main.clicked || step.main.changes?.length) continue;
+    previous.moments.push(...step.moments); previous.detail ||= step.detail; steps.splice(i, 1);
   }
 
   onStep("Writing the summary");

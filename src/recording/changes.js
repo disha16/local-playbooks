@@ -46,15 +46,40 @@ const cut = (s, n = 90) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" :
 const quote = (value) => { const tag = /^\[([A-Z_ ]+)\][.,;]?$/.exec(value)?.[1]; return tag ? TAGS[tag] || "the private detail" : `“${cut(value)}”`; };
 const strip = (s) => clean(s).replace(/[:\s]+$/, "");
 
-/** One sentence for one change. Give it lines with private details already hidden. */
-export function sayChange({ before, after, label }) {
-  if (!before) return label ? `Enter ${quote(after)} in ${strip(label)}` : colonLabel(after) ? `Add ${quote(after)}` : `Type ${quote(after)}`;
+/** Takes a change apart. Give it lines with private details already hidden. */
+function parts({ before, after, label }) {
+  if (!before) return { name: strip(label), from: "", to: clean(after), added: true };
   const colon = colonLabel(after) && colonLabel(after) === colonLabel(before) ? words(colonLabel(after)).length : 0;
   const n = colon || shared(before, after);
   const name = strip(words(after).slice(0, n).join(" ")), from = words(before).slice(n).join(" "), to = words(after).slice(n).join(" ");
-  if (!name || (!colon && (n > 4 || name.length > 40))) return `Change ${quote(clean(before))} to ${quote(clean(after))}`;
+  if (!name || (!colon && (n > 4 || name.length > 40))) return { name: "", from: clean(before), to: clean(after) };
+  return { name, from, to };
+}
+
+/** One sentence for one change. */
+export function sayChange(change) {
+  const { name, from, to, added } = parts(change);
+  if (added) return name ? `Enter ${quote(to)} in ${name}` : `${colonLabel(to) ? "Add" : "Type"} ${quote(to)}`;
+  if (!name) return `Change ${quote(from)} to ${quote(to)}`;
   if (from === to) return `Update ${name}`; // both hidden, or only stray marks differ
   if (!from) return `Enter ${quote(to)} in ${name}`;
   if (!to) return `Clear ${name}`;
   return `Change ${name} from ${quote(from)} to ${quote(to)}`;
 }
+
+const has = (text, value) => ` ${text} `.includes(` ${plain(value)} `);
+/** True when a sentence kept every field name and value, in the right order, and added no figures or quotes of its own. */
+export function keepsChanges(sentence, changes, source) {
+  const text = plain(sentence);
+  for (const change of changes) {
+    const { name, from, to } = parts(change);
+    const seen = [name, from, to].filter((v) => plain(v) && !/\[[A-Z_ ]+\]/.test(v) && v.length <= 90);
+    if (!seen.every((v) => has(text, v))) return false;
+    if (from && to && seen.includes(from) && seen.includes(to) && ` ${text} `.lastIndexOf(` ${plain(to)} `) < ` ${text} `.indexOf(` ${plain(from)} `)) return false;
+  }
+  const known = plain(source);
+  const quoted = [...clean(sentence).matchAll(/[“"]([^”"]+)[”"]/g)].map((m) => m[1]);
+  return quoted.every((q) => known.includes(plain(q))) && (text.match(/\S*\d\S*/g) || []).every((n) => has(known, n));
+}
+/** Whether a change itself says this, such as a status set to "Approved" for "approve". */
+export const changedTo = (verb, changes) => changes.some((c) => plain(parts(c).to).split(" ").some((w) => w.startsWith(verb.toLowerCase().slice(0, 6))));

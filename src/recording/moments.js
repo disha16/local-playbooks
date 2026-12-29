@@ -27,6 +27,18 @@ export function clickedText(shot) {
   return best.length <= 80 ? best : "";
 }
 
+/** The screenshots worth reading in one moment, each with what changed since the one before. Half-typed ones are left out. */
+function toViews(shots, base, window, typed, max = 4) {
+  const has = (shot) => new Set(shotText(shot).split("\n"));
+  let kept = shots.filter((shot, i) => {
+    if (!i || i === shots.length - 1) return true;
+    const before = has(shots[i - 1]), next = has(shots[i + 1]), fresh = [...has(shot)].filter((l) => !before.has(l));
+    return fresh.length > 0 && fresh.every((l) => next.has(l));
+  });
+  if (kept.length > max) kept = [kept[0], ...kept.slice(-(max - 1))];
+  return kept.map((shot, i) => ({ text: shotText(shot), changes: lineChanges(i ? kept[i - 1] : base, shot, { window, typed }) }));
+}
+
 export function toMoments(shots, { maxMoments = 60 } = {}) {
   const seen = new Map(); // window -> lines already on it
   const latest = new Map(); // window -> its last picture, to compare with
@@ -43,15 +55,15 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
     const clicked = clickedText(shot);
     if (last && last.key === key && !shot.click && !last.click) {
       // Still typing or reading on the same window: keep the latest picture.
-      last.shot = shot; last.end = shot.time; last.keys += shot.keys || 0;
+      last.shots.push(shot); last.shot = shot; last.end = shot.time; last.keys += shot.keys || 0;
       last.fresh = [...new Set([...last.fresh, ...fresh])].filter((l) => lines.includes(l));
       continue;
     }
     moments.push({ key, app: shot.app, window: clean(shot.window || ""), shot, start: shot.time, end: shot.time,
-      click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh, changed: known && fresh.length > 0, base });
+      click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh, changed: known && fresh.length > 0, base, shots: [shot] });
   }
   for (const [i, m] of moments.entries()) m.end = Math.max(m.end, Math.min(moments[i + 1]?.start ?? m.end, m.end + 60e3));
-  for (const m of moments) { m.changes = lineChanges(m.base, m.shot, { window: m.window, typed: m.keys > 2 }); delete m.base; }
+  for (const m of moments) { m.changes = lineChanges(m.base, m.shot, { window: m.window, typed: m.keys > 2 }); m.views = toViews(m.shots, m.base, m.window, m.keys > 2); delete m.base; delete m.shots; }
   // Repeated clicks on nothing readable add no information.
   moments = moments.filter((m, i) => !(m.click && !m.clicked && !m.fresh.length && !m.keys && moments[i - 1]?.key === m.key));
   while (moments.length > maxMoments) {

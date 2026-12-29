@@ -10,7 +10,7 @@ import { redactNames, findPrivatePhrases } from "../src/names.js";
 import { createHider } from "../src/recording/hide.js";
 import { toMoments } from "../src/recording/moments.js";
 import { toActions, writeSteps, parseJson, isBacked } from "../src/recording/steps.js";
-import { lineChanges, sayChange } from "../src/recording/changes.js";
+import { lineChanges, sayChange, keepsChanges } from "../src/recording/changes.js";
 import { askReport } from "../src/recording/chat.js";
 import { Store } from "../src/recording/store.js";
 import { ScreenRecorder } from "../src/recording/recorder.js";
@@ -59,7 +59,7 @@ test("invented step numbers are ignored and skipped steps are filled from the re
   const moments = toMoments([shot(1, "Form", ["Submit"], { click: [0.02, 0.11] }), shot(2, "Sheet", ["Row"], { keys: 9 })]);
   const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "not json" : '{"step_1":{"action":"Select Submit","detail":""},"step_9":{"action":"Call the bank","detail":""}}' };
   const guide = await writeSteps({ moments, engine });
-  assert.deepEqual(guide.steps.map((s) => s.action), ["Select Submit", "Fill in the details in Sheet window"]);
+  assert.deepEqual(guide.steps.map((s) => s.action), ["Click “Submit”", "Fill in the details in Sheet window"]);
 });
 test("AI answers wrapped in extra text are still read", () => {
   assert.deepEqual(parseJson('Sure:\n```json\n{"a":1}\n```'), { a: 1 });
@@ -148,12 +148,46 @@ test("private details in an edit stay hidden", async () => {
   assert.equal(sayChange({ before: "Patient: [NAME]", after: "Patient: [NAME]", label: "" }), "Update Patient");
   assert.equal(sayChange({ before: "Patient name", after: "Patient name [NAME]", label: "" }), "Enter the name in Patient name");
 });
-test("edits are worded without the AI, and clicking into the field is not a separate step", async () => {
+test("edits keep their exact wording if the AI writes nothing, and clicking into the field is not a separate step", async () => {
   const moments = toMoments([shot(1, "Log", ["Log book", "Status: New"]), shot(2, "Mail", ["Inbox"]), shot(3, "Log", ["Log book", "Status: New"], { click: [0.03, 0.21] }), shot(4, "Log", ["Log book", "Status: Approved"], { keys: 8 })]);
   const asked = [];
   const engine = { maxInputChars: 18000, complete: async (_s, p) => { asked.push(p); return "{}"; } };
   const guide = await writeSteps({ moments, engine });
   assert.equal(guide.steps.length, 3);
   assert.equal(guide.steps[2].action, "Change Status from “New” to “Approved”");
-  assert.match(asked[0], /these steps: 1, 2\./);
+  assert.match(asked.join("\n"), /- Change Status from “New” to “Approved”/);
+});
+test("the AI's wording of an edit is used only when every value is right", async () => {
+  const moments = toMoments([shot(1, "Log", ["Log book", "Status: New", "Boxes: 10"]), shot(2, "Log", ["Log book", "Status: Approved", "Boxes: 10"], { keys: 8 })]);
+  const write = async (action, detail = "") => (await writeSteps({ moments, engine: { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : JSON.stringify({ step_1: { action, detail } }) } })).steps[0].action;
+  const fixed = "Change Status from “New” to “Approved”";
+  assert.equal(await write("Approve the log by changing Status from New to Approved"), "Approve the log by changing Status from New to Approved");
+  for (const wrong of ["Change Status to Rejected", "Change Status from Approved to New", "Change Status from New to Approved for 12 boxes", "Send the log with Status from New to Approved", "Open the log"]) assert.equal(await write(wrong), fixed, wrong);
+  assert.equal(keepsChanges("Enter the name in Patient", [{ before: "Patient", after: "Patient [NAME]", label: "" }], "Patient [NAME]"), true);
+});
+test("the AI gets the text of each screenshot and what changed in it, without half-typed text", async () => {
+  const moments = toMoments([shot(1, "Log", ["Log book", "Status: New", "Boxes: 10"]), shot(2, "Log", ["Log book", "Status: Appr", "Boxes: 10"], { keys: 4 }), shot(3, "Log", ["Log book", "Status: Approved", "Boxes: 10"], { keys: 4 }),
+    shot(4, "Log", ["Log book", "Status: Approved", "Boxes: 12"], { keys: 2 })]);
+  let sent = "";
+  await writeSteps({ moments, engine: { maxInputChars: 18000, complete: async (_s, p) => { sent ||= p; return "{}"; } } });
+  assert.match(sent, /Screenshot 1 of 3:\n {2}Text: Log book \| Status: New \| Boxes: 10/);
+  assert.match(sent, /Screenshot 2 of 3:\n {2}Changed since the screenshot before: Change Status from “New” to “Approved”\n {2}Text: Log book/);
+  assert.match(sent, /Screenshot 3 of 3:\n {2}Changed since the screenshot before: Change Boxes from “10” to “12”/);
+  assert.doesNotMatch(sent, /Appr\b/);
+});
+test("the AI cannot claim a click or copy the description into a step", async () => {
+  const moments = toMoments([shot(1, "Chrome", ["Ask Gemini", "Episodes"]), shot(2, "Mail", ["Submit request"], { click: [0.03, 0.11] })]);
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : JSON.stringify({ step_1: { action: "Click the Ask Gemini button", detail: "Approve the supply request from the recipient." }, step_2: { action: "Click the other button", detail: "" } }) };
+  const { steps } = await writeSteps({ moments, description: "Approving a supply request from the recipient", engine });
+  assert.match(steps[0].action, /^Go to/);
+  assert.doesNotMatch(steps[0].detail, /supply/);
+  assert.equal(steps[1].action, "Click “Submit request”");
+});
+test("clicks on nothing readable do not repeat the same step", async () => {
+  const far = { click: [0.9, 0.95] };
+  const moments = toMoments([shot(1, "Chrome", ["Episodes one"]), shot(2, "Chrome", ["Episodes one", "Trailer"], far), shot(3, "Chrome", ["Episodes one", "Cast list"], far)]);
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : JSON.stringify(Object.fromEntries([1, 2, 3].map((n) => [`step_${n}`, { action: "Open Chrome window", detail: "" }]))) };
+  const guide = await writeSteps({ moments, engine });
+  assert.equal(guide.steps.length, 1);
+  assert.equal(guide.steps[0].moments.length, 3);
 });
