@@ -2,7 +2,7 @@
 // or Ollama), or use the built-in offline model. Name hiding always runs locally
 // before any text is sent anywhere.
 
-import { createEndpointEngine } from "./endpoint.js";
+import { createEndpointEngine, createOllamaEngine } from "./endpoint.js";
 import { stripThinking } from "./local.js";
 
 export const PROVIDERS = {
@@ -56,7 +56,7 @@ export function createRemoteEngine(config, { apiKey } = {}) {
   if (!spec || config.provider === "local") throw new Error("Built-in model is loaded separately.");
   if (spec.needsKey && !apiKey) throw new Error(`Add your ${spec.label.replace(/ \(.*\)$/, "")} API key in setup.`);
   if (config.provider === "anthropic") return createAnthropicEngine({ apiKey, model: config.model, url: config.url });
-  const engine = createEndpointEngine({
+  const engine = config.provider === "ollama" ? createOllamaEngine(config) : createEndpointEngine({
     url: config.url,
     apiKey: apiKey || undefined,
     model: config.model,
@@ -66,9 +66,9 @@ export function createRemoteEngine(config, { apiKey } = {}) {
   return {
     ...engine,
     name: `${label} (${config.model})`,
-    async complete(system, user) {
+    async complete(system, user, options) {
       try {
-        return await engine.complete(system, user);
+        return await engine.complete(system, user, options);
       } catch (error) {
         if (/fetch failed|ECONNREFUSED/i.test(error.message) && config.provider === "ollama") {
           throw new Error("Can't reach Ollama. Open the Ollama app, run `ollama pull " + config.model + "` once, then retry.");

@@ -1,14 +1,77 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'"><title>Local Playbooks</title><link rel="stylesheet" href="style.css"></head><body>
-<header><div><span class="eyebrow">LOCAL PLAYBOOKS</span><h1>Set up once. Work locally.</h1><p>Screen capture, local AI, and workflow guides in one app.</p></div><span class="badge">Free · MIT app</span></header>
-<main>
-<section id="welcome" class="setup-card"><h2>1. Prepare this computer</h2><p>Nothing else to install. Pick which AI writes your reports, then setup downloads what it needs. It does not record your screen or microphone.</p><div id="checks" role="status">Checking this computer…</div><fieldset id="ai-box" class="ai-box"><legend>Which AI writes summaries and playbooks?</legend>
-<label>AI<select id="ai-provider"></select></label>
-<label id="ai-url-row">Server address<input id="ai-url" type="url" placeholder="http://gpu-server:8000/v1" autocomplete="off"></label>
-<label id="ai-model-row">Model<input id="ai-model" type="text" placeholder="Model name from your provider" autocomplete="off"></label>
-<label id="ai-key-row">API key<input id="ai-key" type="password" placeholder="Paste your key" autocomplete="off"></label>
-<p id="ai-note" class="ai-note"></p>
-<div class="setup-actions"><button id="ai-save" class="secondary">Save and test</button></div><p id="ai-status" role="status"></p></fieldset><p id="memory"></p><label><input id="setup-audio" type="checkbox"> Also prepare audio transcription</label><div class="setup-actions"><button id="setup" disabled>Download models and finish setup…</button><button id="recheck" class="secondary">Check again</button></div><p id="setup-progress" role="status"></p><p>Download: about 1 GB with Ollama or an API key, about 3 GB with the built-in AI (add about 1.5 GB for audio). At least 4 GB free is needed; 8 GB is recommended for recordings. On a library/shared computer, use sample data and ask staff before installing or recording.</p></section>
-<section class="setup-card"><h2>2. Allow recording when you are ready</h2><p id="permissions">Checking permissions…</p><div class="setup-actions"><button id="screen-permission" class="secondary">Screen settings</button><button id="microphone-permission" class="secondary">Microphone settings</button><button id="accessibility-permission" class="secondary">Accessibility settings</button></div><p>The app cannot grant itself permissions or override the computer owner’s restrictions.</p></section>
-<section class="capture"><div><h2><span id="dot"></span> <span id="state">Stopped</span></h2><p>Recording starts only when you select Start.</p></div><div class="actions"><label><input id="audio" type="checkbox"> Include audio</label><button id="start" disabled>Start recording</button><button id="stop" class="secondary" disabled>Stop</button></div></section>
-<div class="workspace"><aside><h2>3. Create a report</h2><label>Report<select id="mode"><option value="summary">Work summary</option><option value="playbook">Step-by-step playbook</option><option value="map">Process map</option></select></label><label>Look back<select id="hours"><option value=".5">30 minutes</option><option value="2" selected>2 hours</option><option value="8">8 hours</option></select></label><button id="generate" disabled>Create report</button><button id="folder" class="text-button">Open saved reports ↗</button><hr><button id="clear" class="secondary">Remove this app’s local data…</button><p>Use this after a shared-computer test. You will confirm before anything is deleted.</p></aside><section class="report"><div class="report-header"><h2>Report preview</h2><span id="saved"></span></div><p id="progress" role="status">Complete setup, then record a short sample workflow.</p><pre id="report">Your report will appear here.</pre></section></div>
-</main><footer>Raw screen and audio files contain the original information. Redaction can miss details; review reports before sharing. Model weights and other dependencies have their own license terms.</footer><script src="renderer.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'">
+<title>Local Playbooks</title><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav role="tablist" aria-label="Main">
+  <button role="tab" id="tab-record" aria-controls="page-record" aria-selected="true">Record</button>
+  <button role="tab" id="tab-reports" aria-controls="page-reports" aria-selected="false">Reports</button>
+  <button role="tab" id="tab-settings" aria-controls="page-settings" aria-selected="false">Settings</button>
+</nav>
+
+<main id="page-record" role="tabpanel" aria-labelledby="tab-record">
+  <div class="record">
+    <label for="description">What will you be doing? <span>Optional</span></label>
+    <div class="describe">
+      <textarea id="description" rows="4" maxlength="4000" placeholder="For example: submitting a prior authorization, then logging it in the tracker"></textarea>
+      <button id="mic" class="mic" aria-label="Speak your description" title="Speak your description"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+    </div>
+    <p id="mic-status" class="hint" role="status"></p>
+    <button id="record" class="big" disabled>Start</button>
+    <p id="record-status" class="status" role="status"></p>
+    <button id="generate" class="generate" hidden>Generate report</button>
+    <p id="progress" class="status" role="status"></p>
+    <button id="go-settings" class="link" hidden>Open Settings</button>
+  </div>
+</main>
+
+<main id="page-reports" role="tabpanel" aria-labelledby="tab-reports" hidden>
+  <section id="report-list"></section>
+  <article id="report" hidden>
+    <button id="back" class="link">← All reports</button>
+    <h1 id="report-title"></h1>
+    <p id="report-meta" class="hint"></p>
+    <p id="report-summary"></p>
+    <ol id="steps"></ol>
+    <div id="extras"></div>
+    <section class="chat" aria-label="Questions about this report">
+      <h2>Ask about this report</h2>
+      <div id="messages" role="log"></div>
+      <form id="ask"><input id="question" autocomplete="off" maxlength="2000" placeholder="What happens after the request is submitted?" aria-label="Your question"><button id="send">Ask</button></form>
+      <p id="ask-status" class="hint" role="status"></p>
+    </section>
+  </article>
+</main>
+
+<main id="page-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+  <section class="card"><h2>AI that writes your reports</h2>
+    <label>AI<select id="ai-provider"></select></label>
+    <label id="ai-url-row">Server address<input id="ai-url" type="url" autocomplete="off"></label>
+    <label id="ai-model-row">Model<input id="ai-model" type="text" autocomplete="off"></label>
+    <label id="ai-key-row">API key<input id="ai-key" type="password" autocomplete="off"></label>
+    <p id="ai-note" class="hint"></p>
+    <button id="ai-save" class="secondary">Save and test</button><p id="ai-status" class="hint" role="status"></p>
+  </section>
+  <section class="card"><h2>Setup</h2>
+    <div id="checks"></div>
+    <div class="row"><button id="setup" class="secondary">Set up</button><button id="recheck" class="secondary">Check again</button></div>
+    <p id="setup-progress" class="hint" role="status"></p>
+  </section>
+  <section class="card"><h2>Permissions</h2>
+    <p id="permissions"></p>
+    <div class="row"><button id="screen-permission" class="secondary">Screen Recording</button><button id="microphone-permission" class="secondary">Microphone</button></div>
+    <p class="hint">After allowing Screen Recording, quit and reopen the app.</p>
+  </section>
+  <section class="card"><h2>Your data</h2>
+    <p class="hint">Recordings and reports stay on this computer. Original screenshots still show private details. Hiding can miss things, so check the pictures before you share a report.</p>
+    <button id="clear" class="secondary danger">Delete all data…</button><p id="settings-status" class="hint" role="status"></p>
+  </section>
+</main>
+
+<dialog id="viewer"><img id="viewer-image" alt=""><div class="row"><button id="viewer-remove" class="secondary danger">Remove from report</button><button id="viewer-close">Close</button></div></dialog>
+<script src="renderer.js"></script>
+</body>
+</html>

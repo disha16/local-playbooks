@@ -33,7 +33,7 @@ mac:
   entitlements: desktop/entitlements.mac.plist
   entitlementsInherit: desktop/entitlements.mac.plist
   extendInfo:
-    NSMicrophoneUsageDescription: Local Playbooks transcribes audio on this computer only after you enable recording.
+    NSMicrophoneUsageDescription: Local Playbooks turns your spoken description into text on this computer when you press the microphone button.
     NSScreenCaptureUsageDescription: Local Playbooks reads screen text on this computer to create workflow guides.
 win:
   extraResources:

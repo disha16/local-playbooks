@@ -41,3 +41,28 @@ export function createEndpointEngine({
     async close() {},
   };
 }
+
+/**
+ * Ollama's own API. Its OpenAI-style address silently cuts input to 4,096 tokens, which
+ * drops most of a longer recording, so the reading limit is set here on every request.
+ */
+export function createOllamaEngine({ url, model, contextTokens = 8192 }) {
+  const base = url.replace(/\/+$/, "").replace(/\/v1$/, "");
+  return {
+    maxInputChars: 18000, // about 5,500 tokens of screen text, leaving room for the answer
+    async complete(system, user, { schema } = {}) {
+      const res = await fetch(`${base}/api/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model, stream: false, ...(schema ? { format: schema } : {}),
+          options: { temperature: 0, seed: 1, num_ctx: contextTokens, num_predict: 2000 },
+          messages: [{ role: "system", content: system }, { role: "user", content: user }],
+        }),
+      });
+      if (!res.ok) throw new Error(`Endpoint returned ${res.status}: ${await res.text()}`);
+      return stripThinking((await res.json()).message?.content ?? "");
+    },
+    async close() {},
+  };
+}

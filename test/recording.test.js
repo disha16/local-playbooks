@@ -1,0 +1,109 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { redact } from "../src/redact.js";
+import { redactNames, findPrivatePhrases } from "../src/names.js";
+import { createHider } from "../src/recording/hide.js";
+import { toMoments } from "../src/recording/moments.js";
+import { toActions, writeSteps, parseJson } from "../src/recording/steps.js";
+import { askReport } from "../src/recording/chat.js";
+import { Store } from "../src/recording/store.js";
+import { ScreenRecorder } from "../src/recording/recorder.js";
+import { isSilent } from "../src/speech.js";
+import { createOllamaEngine } from "../src/llm/endpoint.js";
+
+const detector = (...found) => async (text) => found.filter(([w]) => text.includes(w)).map(([word, entity_group]) => ({ word, entity_group, score: 0.99 }));
+const detector0 = (word, entity_group) => async () => [{ word, entity_group, score: 0.99 }];
+const line = (t, y = 0.1) => { let at = 0; const w = t.split(" ").map((word) => { const s = at; at += word.length + 1; return { s, e: s + word.length, b: [s / 100, y, word.length / 100, 0.02] }; }); return { t, b: [0, y, t.length / 100, 0.02], w }; };
+const shot = (i, app, texts, extra = {}) => ({ i, time: i * 1000, app, bundle: app, window: `${app} window`, file: `0000${i}.jpg`, width: 100, height: 100, keys: 0, lines: texts.map((t, n) => line(t, 0.1 + n * 0.1)), ...extra });
+
+test("a found name never changes part of another word", async () => {
+  assert.equal((await redactNames("Local Playbooks. Al called.", detector(["Al", "private_person"]))).text, "Local Playbooks. [NAME] called.");
+  assert.equal((await redactNames("Local Playbooks", detector(["Loc", "private_person"]))).text, "Local Playbooks");
+});
+test("part of a name hides the whole name", async () => {
+  assert.equal((await redactNames("Call Gonzalez now", detector(["Gonz", "private_person"]))).text, "Call [NAME] now");
+});
+test("an address is hidden even when the model returns different punctuation", async () => {
+  assert.doesNotMatch((await redactNames("Address: 42 Lakeview Terrace, Springfield, IL 62704", detector0("Lakeview Terrace, Springfield IL", "private_address"))).text, /Lakeview|Springfield/);
+  assert.doesNotMatch((await redactNames("Lakeview Terrace / Springfield", detector0("Lakeview Terrace Springfield", "private_address"))).text, /Lakeview|Springfield/);
+});
+test("procedure codes are kept but ZIP codes are hidden", async () => {
+  const found = await findPrivatePhrases("CPT 72148\nSpringfield 62704", detector(["48", "private_address"], ["72148", "private_address"], ["62704", "private_address"]));
+  assert.deepEqual([...found.keys()], ["62704"]);
+});
+test("coordinates, mobile numbers and emails are hidden", () => {
+  for (const t of ["12.971600, 77.594600", "12.9716° N, 77.5946° E", "+91 98765 43210", "9876543210", "+44 20 7946 0958", "(555) 123-4567", "a.b@example.com"])
+    assert.doesNotMatch(redact(`x ${t} y`).text, /\d{3}|@/, t);
+  assert.equal(redact("Version 1.25, total 48.50").text, "Version 1.25, total 48.50");
+});
+test("the same details are covered in the picture and the text", async () => {
+  const hider = await createHider({ texts: ["Patient Maria Gonzalez"], detect: detector(["Maria Gonzalez", "private_person"]) });
+  assert.equal(hider.hide("Hello Gonzalez\nMaria Gonzalez"), "Hello [NAME]\n[NAME]");
+  assert.equal(hider.boxes([line("Patient Maria Gonzalez here")]).length, 2);
+});
+test("typing on one window is one moment; clicks and switches start new ones", () => {
+  const m = toMoments([shot(1, "Form", ["Name"]), shot(2, "Form", ["Name", "Ann"], { keys: 5 }), shot(3, "Form", ["Name", "Submit"], { click: [0.02, 0.21] }), shot(4, "Form", ["Done"]), shot(5, "Sheet", ["Row"], { keys: 4 })]);
+  assert.deepEqual(m.map((x) => [x.app, x.clicked, x.keys]), [["Form", "", 5], ["Form", "Submit", 0], ["Form", "", 0], ["Sheet", "", 4]]);
+  assert.deepEqual(toActions(m).map((a) => a.moments.length), [1, 2, 1]);
+});
+test("long recordings are shortened to the limit", () => {
+  assert.equal(toMoments(Array.from({ length: 200 }, (_, i) => shot(i + 1, `App${i % 2}`, [`t${i}`])), { maxMoments: 40 }).length, 40);
+});
+test("invented step numbers are ignored and skipped steps are filled from the recording", async () => {
+  const moments = toMoments([shot(1, "Form", ["Submit"], { click: [0.02, 0.11] }), shot(2, "Sheet", ["Row"], { keys: 9 })]);
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "not json" : '{"step_1":{"action":"Select Submit","detail":""},"step_9":{"action":"Call the bank","detail":""}}' };
+  const guide = await writeSteps({ moments, engine });
+  assert.deepEqual(guide.steps.map((s) => s.action), ["Select Submit", "Fill in the details in Sheet window"]);
+});
+test("AI answers wrapped in extra text are still read", () => {
+  assert.deepEqual(parseJson('Sure:\n```json\n{"a":1}\n```'), { a: 1 });
+  assert.throws(() => parseJson("no"), /usable/);
+});
+test("report and chat never pass private details to the AI", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lp-rec-")); t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { default: sharp } = await import("sharp");
+  const store = new Store(dir), rec = await store.newRecording("Help Maria Gonzalez");
+  await sharp({ create: { width: 100, height: 100, channels: 3, background: "#fff" } }).jpeg().toFile(path.join(rec.folder, "00001.jpg"));
+  await fs.writeFile(path.join(rec.folder, "shots.jsonl"), JSON.stringify(shot(1, "Chart", ["Maria Gonzalez", "Phone 9876543210", "Save"], { click: [0.02, 0.31] })) + '\n{"cut off');
+  assert.equal((await store.waiting()).count, 1);
+  const seen = [];
+  const engine = { name: "test", maxInputChars: 18000, complete: async (s, p) => { seen.push(s + p); return p.includes("Steps that were") ? '{"title":"Save","summary":"Saved.","decisions":[],"open_items":[]}' : '{"step_1":{"action":"Select Save","detail":""}}'; } };
+  const report = await store.createReport({ recordingId: rec.id, detect: detector(["Maria Gonzalez", "private_person"]), engine });
+  await askReport({ report, screens: await store.screens(report.id), question: "What phone number?", engine });
+  const hidden = await askReport({ report, screens: await store.screens(report.id), question: "What phone number did I see?", engine: { complete: async () => "That wasn't captured in the recording." } });
+  assert.match(hidden, /step 1 .*hidden for privacy/);
+  assert.equal(seen.length, 3);
+  assert.doesNotMatch(seen.join("\n") + JSON.stringify(report), /Maria|Gonzalez|9876543210/);
+  const px = await sharp(path.join(store.report(report.id), "step-1.jpg")).extract({ left: 3, top: 11, width: 1, height: 1 }).raw().toBuffer();
+  assert.ok(px[0] < 90, "the name is covered in the picture");
+  assert.equal(await store.waiting(), null);
+  assert.equal((await store.listReports()).length, 1);
+  await assert.rejects(async () => store.readReport("../../etc"), /Unknown/);
+  await assert.rejects(() => store.picture(report.id, "../screens.json"), /Unknown/);
+  await store.removePicture(report.id, "step-1.jpg");
+  assert.equal((await store.readReport(report.id)).steps[0].picture, null);
+});
+test("recorder reports readiness, counts, permission problems and crashes", async () => {
+  const make = () => Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill() { this.stdout.write('{"event":"done","count":3}\n'); setImmediate(() => { this.emit("exit", 0); this.emit("close"); }); } });
+  let child; const updates = [], r = new ScreenRecorder({ binary: "x", spawnProcess: () => (child = make()), onUpdate: (u) => updates.push(u) });
+  const starting = r.start("/tmp/x"); child.stdout.write('{"event":"ready"}\n{"event":"shot","count":2}\n'); await starting;
+  await new Promise(setImmediate); assert.equal(r.count, 2); assert.equal(await r.stop(), 3); assert.equal(r.state, "stopped");
+  const denied = r.start("/tmp/x"); child.stdout.write('{"event":"error","error":"permission"}\n'); await assert.rejects(denied, /SCREEN_PERMISSION/); child.emit("exit", 3);
+  const again = r.start("/tmp/x"); child.stdout.write('{"event":"ready"}\n'); await again; child.emit("exit", 1);
+  assert.match(updates.at(-1).problem, /unexpectedly/);
+});
+test("Ollama is asked for a reading limit big enough for the prompt", async (t) => {
+  const real = globalThis.fetch; t.after(() => { globalThis.fetch = real; });
+  let call; globalThis.fetch = async (url, o) => { call = { url, body: JSON.parse(o.body) }; return new Response(JSON.stringify({ message: { content: "OK" } })); };
+  assert.equal(await createOllamaEngine({ url: "http://localhost:11434/v1", model: "m" }).complete("s", "u", { schema: { type: "object" } }), "OK");
+  assert.equal(call.url, "http://localhost:11434/api/chat"); assert.equal(call.body.options.num_ctx, 8192); assert.deepEqual(call.body.format, { type: "object" });
+});
+test("silence is not turned into words", () => {
+  assert.equal(isSilent(new Float32Array(16000)), true);
+  assert.equal(isSilent(Float32Array.from({ length: 16000 }, (_, i) => 0.1 * Math.sin(i / 10))), false);
+});

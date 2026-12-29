@@ -9,6 +9,22 @@ Dependencies retain their own licenses; “MIT app” does not relicense those c
   not an upstream Screenpipe product. Legal attribution is intentionally retained.
   `ee/` and the upstream app are excluded. Upstream PII adapters are not enabled
   in the desktop engine build and their workers/weights are not used.
+- **Mac screenshot recorder (`recorder/main.swift`):** window capture and text reading are adapted
+  from [Muesli](https://github.com/Muesli-HQ/muesli) commit
+  `4c7607bfcdf62c060ab33b6004817dcf2168cdc2`, Copyright (c) 2026 Pranav Hari, MIT License:
+
+  > Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  > and associated documentation files (the "Software"), to deal in the Software without
+  > restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  > distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  > Software is furnished to do so, subject to the following conditions: The above copyright notice
+  > and this permission notice shall be included in all copies or substantial portions of the
+  > Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+  > INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
+  > AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  > DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+- **Whisper speech model:** OpenAI, Apache-2.0/MIT; downloaded on first use of the microphone button.
 - **OpenAI Privacy Filter:** [source](https://github.com/openai/privacy-filter),
   [weights](https://huggingface.co/openai/privacy-filter), Apache-2.0.
   Weights are downloaded separately during explicit setup, or pre-staged by IT.

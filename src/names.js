@@ -52,28 +52,74 @@ function splitByLines(text, max) {
   return parts;
 }
 
-/**
- * Replaces everything the detector finds. Each found phrase is replaced everywhere in the
- * text, so a name spotted once is also hidden where the model missed it.
- */
-export async function redactNames(text, detect, { maxChars = 4000, minScore = 0.5 } = {}) {
-  const found = new Map(); // phrase -> tag
-  for (const part of splitByLines(text, maxChars)) {
-    for (const e of await detect(part)) {
+const escapeWord = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// The model may return "Springfield IL" for "Springfield, IL", so spacing and punctuation can differ.
+const escape = (s) => s.split(/[\s,;]+/).filter(Boolean).map(escapeWord).join("[\\s,;]+");
+/** Matches a phrase as whole words only, so hiding "Loc" can never turn "Local" into "[NAME]al". */
+export const wholeWords = (phrase) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(phrase)}(?![\\p{L}\\p{N}])`, "giu");
+
+// Words on buttons and menus that the model sometimes mistakes for a name.
+const SCREEN_WORDS = new Set(("local playbooks file edit view window help home search settings save submit cancel close open new next back " +
+  "patient chart portal insurance payer request authorization status notes account login sign inbox sent drafts compose reply forward " +
+  "sheet sheets docs doc drive calendar chrome google safari excel word outlook mail gmail epic teams slack zoom finder terminal claude " +
+  "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
+  "name first last email phone address date birth member provider doctor").split(" "));
+
+/** "42" + "Lakeview Terrace" + "62704" side by side are one address, not three. */
+function joinNeighbours(entities, text) {
+  const out = [];
+  for (const e of entities) {
+    const last = out.at(-1), label = (x) => String(x.entity_group || x.entity || "").replace(/^[BIES]-/, "");
+    const joined = last && label(last) === label(e) && /address|person/.test(label(e)) ? `${String(last.word).trim()} ${String(e.word).trim()}` : "";
+    if (joined && new RegExp(escape(joined).replaceAll("[\\s,;]+", "[^\\S\\n,;]*[ ,;]+")).test(text)) out[out.length - 1] = { ...last, word: joined, score: Math.max(last.score ?? 1, e.score ?? 1) };
+    else out.push(e);
+  }
+  return out;
+}
+
+/** Runs the detector and returns the private phrases found, as phrase -> tag. */
+export async function findPrivatePhrases(text, detect, { maxChars = 4000, minScore = 0.5, allow = [], onPart } = {}) {
+  const allowed = new Set([...SCREEN_WORDS, ...allow.flatMap((a) => a.toLowerCase().split(/[^\p{L}\p{N}]+/u))]);
+  const found = new Map();
+  const parts = splitByLines(text, maxChars);
+  for (const [index, part] of parts.entries()) {
+    onPart?.(index + 1, parts.length);
+    for (const e of joinNeighbours(await detect(part), part)) {
       const label = String(e.entity_group || e.entity || "").replace(/^[BIES]-/, "");
       const tag = TAGS[label];
       const phrase = String(e.word || "").trim();
       if (!tag || phrase.length < 2 || (e.score ?? 1) < minScore) continue;
       if (/^\[[A-Z]+\]$/.test(phrase)) continue;
-      found.set(phrase, tag);
+      let candidates = [phrase];
+      if (!wholeWords(phrase).test(part)) {
+        // The model returned part of a word. Hide the whole word, unless it is an ordinary screen word.
+        candidates = [...new Set(part.match(new RegExp(`[\\p{L}\\p{N}'’-]*${escape(phrase)}[\\p{L}\\p{N}'’-]*`, "giu")) || [])];
+        // Still not found as written: hide its distinctive words one by one rather than let it through.
+        if (!candidates.length) candidates = phrase.split(/[^\p{L}\p{N}@.+-]+/u).filter((w) => w.length >= 4 && wholeWords(w).test(part));
+      }
+      for (const candidate of candidates) {
+        // Five-digit procedure codes look like ZIP codes. Keep them: the steps need them.
+        if (tag === "ADDRESS" && /^\d{5}$/.test(candidate) && new RegExp(`\\b(?:CPT|HCPCS|procedure|proc|code)\\b[^\\n\\d]{0,12}${candidate}\\b`, "i").test(text)) continue;
+        const words = candidate.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+        if (tag === "NAME" && (words.length === 0 || words.every((w) => allowed.has(w)))) continue;
+        found.set(candidate, tag);
+      }
     }
   }
+  return found;
+}
+
+/**
+ * Replaces everything the detector finds. Each found phrase is replaced everywhere in the
+ * text, so a name spotted once is also hidden where the model missed it.
+ */
+export async function redactNames(text, detect, options = {}) {
+  const found = await findPrivatePhrases(text, detect, options);
   let out = text;
   let count = 0;
   // longest first, so "Jane Doe" is replaced before "Jane"
   for (const [phrase, tag] of [...found].sort((a, b) => b[0].length - a[0].length)) {
-    const re = new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"), "gi");
-    out = out.replace(re, () => {
+    out = out.replace(wholeWords(phrase), () => {
       count++;
       return `[${tag}]`;
     });

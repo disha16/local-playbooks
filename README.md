@@ -42,13 +42,16 @@ clean-machine test. No new signed installer or release has been published yet.
 
 Once built, users need only the Windows x64 EXE or Apple Silicon Mac DMG:
 
-1. Install and open **Local Playbooks**.
-2. Select **Download models and finish setup**. Setup checks local storage, downloads
-   Privacy Filter and the summary model, and can prepare audio models too. It does
-   not record the screen or microphone.
-3. Allow screen/accessibility/microphone access using the settings buttons as needed.
-4. Select **Start recording**, do a short sample task, then **Stop**.
-5. Choose Summary, Playbook, or Process map and select **Create report**.
+1. Install and open **Local Playbooks**, then finish setup in **Settings**.
+2. Allow Screen Recording when asked, then quit and reopen the app.
+3. On **Record**, optionally type or speak what you are about to do. Press **Start**, do the task, press **Stop**.
+4. Press **Generate report**. You get numbered steps, each with a screenshot, and can ask questions under the report.
+
+The Mac recorder (`recorder/main.swift`) takes a picture of the window in front about once a second and at
+every click, skips unchanged ones, and reads the text on this computer. Names, addresses, phone numbers,
+emails, coordinates, dates and IDs are covered in the pictures and removed from the text before the AI
+reads it. The AI never gets the pictures. Hiding can miss details, so check a report before sharing it.
+Original screenshots stay on the computer until deleted. Recording in the desktop app is Mac only for now.
 
 Node.js, Rust, Screenpipe, Ollama, FFmpeg, and terminal commands are not required
 on the user's computer. The app and capture tools are bundled. Local models need

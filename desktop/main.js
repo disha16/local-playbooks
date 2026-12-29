@@ -1,17 +1,20 @@
 import {app,BrowserWindow,ipcMain,dialog,shell,session,systemPreferences,safeStorage} from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {HARD_MIN_DISK_BYTES,HARD_MIN_DISK_BYTES_REMOTE_AI,SetupManager,preflight} from '../src/setup.js';
-import {CaptureManager,captureDirectory} from '../src/desktop-capture.js';
-import {createNameDetector,redactNames} from '../src/names.js';
-import {run} from '../src/pipeline.js';
-import {runMap} from '../src/processmap/index.js';
+import {captureDirectory} from '../src/desktop-capture.js';
+import {createNameDetector} from '../src/names.js';
+import {ScreenRecorder,RECORDER_NAME} from '../src/recording/recorder.js';
+import {Store} from '../src/recording/store.js';
+import {askReport} from '../src/recording/chat.js';
+import {transcribe} from '../src/speech.js';
 import {PROVIDERS,DEFAULT_AI_CONFIG,validateAiConfig,createRemoteEngine} from '../src/llm/providers.js';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
-const userData=path.join(app.getPath('appData'),'LocalPlaybooks');
+// The override lets a test copy run without touching real recordings.
+const userData=process.env.LOCAL_PLAYBOOKS_USER_DATA||path.join(app.getPath('appData'),'LocalPlaybooks');
 app.setPath('userData',userData);
 const payload=path.join(userData,'local-data');
 const modelEnvironment={
@@ -21,7 +24,8 @@ const modelEnvironment={
   HF_HOME:path.join(payload,'huggingface'),HF_HUB_DISABLE_TELEMETRY:'1',DO_NOT_TRACK:'1'
 };
 Object.assign(process.env,modelEnvironment);
-const outputDir=path.join(payload,'reports');
+const store=new Store(payload);
+const APP_ID='com.disharawal.localplaybooks';
 // Summary AI choice. The API key is encrypted with the OS keychain (safeStorage)
 // and never sent to the window.
 const aiFile=path.join(payload,'ai.json'),aiKeyFile=path.join(payload,'ai-key.bin');
@@ -48,7 +52,7 @@ async function summaryEngine({allowDownload=false,onProgress}={}){
   if(config.provider==='local')return (await import('../src/llm/local.js')).createLocalEngine({allowDownload,onProgress});
   return createRemoteEngine(config,{apiKey});
 }
-let window,capture,setup,busy=false,quitting=false;
+let window,recorder,setup,busy=false,quitting=false,recordingId=null;
 const send=(channel,data)=>{if(window&&!window.isDestroyed())window.webContents.send(channel,data);};
 const guarded=fn=>async(event,...args)=>{
   if(event.sender!==window?.webContents || event.senderFrame!==window.webContents.mainFrame)throw new Error('Untrusted window');
@@ -58,42 +62,25 @@ const exclusive=fn=>async(...args)=>{
   if(busy)throw new Error('Wait for the current task to finish.');busy=true;
   try{return await fn(...args);}finally{busy=false;}
 };
-function permissions(){
-  return {screen:process.platform==='darwin'?systemPreferences.getMediaAccessStatus('screen'):'managed by Windows',
-    microphone:systemPreferences.getMediaAccessStatus('microphone'),
-    accessibility:process.platform==='darwin'?(systemPreferences.isTrustedAccessibilityClient(false)?'granted':'not granted'):'managed by Windows'};
-}
-function runAudioSetup(binary,directory){
-  return new Promise((resolve,reject)=>{
-    // Model preparation opens no capture devices and has no recorder dependency.
-    const env={...modelEnvironment};
-    for(const key of ['PATH','SystemRoot','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','LANG'])if(process.env[key])env[key]=process.env[key];
-    env.PATH=`${directory}${path.delimiter}${env.PATH||''}`;
-    if(process.platform==='win32')env.ORT_DYLIB_PATH=path.join(directory,'onnxruntime.dll');
-    const child=spawn(binary,['--download'],{cwd:directory,env,stdio:['ignore','pipe','ignore'],windowsHide:true});
-    let pending='';
-    child.stdout.on('data',chunk=>{
-      pending+=chunk.toString();const lines=pending.split(/\r?\n/);pending=lines.pop().slice(-200);
-      for(const line of lines)if(/^SETUP [a-z-]+$/.test(line))send('setup-progress',{phase:'audio',status:'running',detail:line.slice(6)});
-    });
-    const timeout=setTimeout(()=>{child.kill();reject(new Error('Audio setup timed out. Check your network connection, then retry.'));},30*60e3);
-    child.once('close',()=>clearTimeout(timeout));
-    child.once('error',()=>reject(new Error('Audio setup could not start. Reinstall the complete app.')));
-    child.once('exit',code=>code===0?resolve():reject(new Error('Audio model setup failed. Check your connection and free disk space, then retry.')));
-  });
-}
+const isMac=process.platform==='darwin';
+const cleanDescription=text=>String(text??'').replace(/\r/g,'').trim().slice(0,4000);
 app.whenReady().then(async()=>{
-  const directory=captureDirectory(app.isPackaged?process.resourcesPath:null);
-  const suffix=process.platform==='win32'?'.exe':'';
-  const files={binary:path.join(directory,`playbooks-capture${suffix}`),helper:path.join(directory,`playbooks-prepare-models${suffix}`),ffmpeg:path.join(directory,`ffmpeg${suffix}`)};
-  const check=async()=>{const {config}=await readAi();return preflight({...files,dataDir:payload,hardMinBytes:config.provider==='local'?HARD_MIN_DISK_BYTES:HARD_MIN_DISK_BYTES_REMOTE_AI});};
-  capture=new CaptureManager({directory,dataDir:path.join(payload,'capture'),modelEnvironment,onState:s=>send('capture-state',s)});
+  const binary=path.join(captureDirectory(app.isPackaged?process.resourcesPath:null),RECORDER_NAME);
+  // Asked fresh each time: macOS caches the answer inside a running app.
+  const screenAllowed=()=>{if(!isMac)return false;try{return JSON.parse(spawnSync(binary,['check'],{encoding:'utf8',timeout:5000}).stdout).screen===true;}catch{return false;}};
+  const permissions=()=>({screen:screenAllowed()?'granted':'not granted',microphone:systemPreferences.getMediaAccessStatus('microphone')});
+  const check=async()=>{const {config}=await readAi();return preflight({tools:[['Screen recorder',binary]],dataDir:payload,hardMinBytes:config.provider==='local'?HARD_MIN_DISK_BYTES:HARD_MIN_DISK_BYTES_REMOTE_AI});};
+  recorder=new ScreenRecorder({binary,exclude:[APP_ID],onUpdate:s=>send('record-state',s)});
+  const nameDetector=async options=>{
+    const detector=await createNameDetector({cacheDir:modelEnvironment.LOCAL_PLAYBOOKS_PRIVACY_CACHE,...options});
+    if(!detector)throw new Error('The name-hiding model is missing. Run setup again in Settings.');
+    return detector;
+  };
   setup=new SetupManager({stateFile:path.join(payload,'setup.json'),onProgress:p=>send('setup-progress',p),
     preparePrivacy:async()=>{
-      const detector=await createNameDetector({allowDownload:true,cacheDir:modelEnvironment.LOCAL_PLAYBOOKS_PRIVACY_CACHE,onProgress:p=>{
+      const detector=await nameDetector({allowDownload:true,onProgress:p=>{
         if(Number.isFinite(p.progress))send('setup-progress',{phase:'privacy',status:'running',percent:Math.round(p.progress)});
       }});
-      if(!detector)throw new Error('Privacy Filter is missing from this app. Reinstall it.');
       try{await detector('Alice Smith lives at 12 Example Road.');}finally{await detector.close();}
     },
     prepareSummary:async()=>{
@@ -103,9 +90,14 @@ app.whenReady().then(async()=>{
       }});
       try{await engine.complete('Reply with one word.','Say OK.');}finally{await engine.close();}
     },
-    prepareAudio:()=>runAudioSetup(files.helper,directory)
+    prepareAudio:async()=>{}
   });
-  session.defaultSession.webRequest.onBeforeRequest((details,callback)=>callback({cancel:!details.url.startsWith('file:')&&!details.url.startsWith('devtools:')}));
+  const local=url=>url.startsWith('file:')||url.startsWith('devtools:')||url.startsWith('data:');
+  session.defaultSession.webRequest.onBeforeRequest((details,callback)=>callback({cancel:!local(details.url)}));
+  // The page may use the microphone for a spoken description, and nothing else.
+  const micOnly=(permission,details)=>permission==='media'&&!(details?.mediaTypes||[]).includes('video')&&details?.mediaType!=='video';
+  session.defaultSession.setPermissionRequestHandler((contents,permission,callback,details)=>callback(contents===window?.webContents&&micOnly(permission,details)));
+  session.defaultSession.setPermissionCheckHandler((contents,permission,_origin,details)=>contents===window?.webContents&&micOnly(permission,details));
   ipcMain.handle('ai-get',guarded(async()=>{
     const {config,apiKey}=await readAi();
     return {config,hasKey:Boolean(apiKey),providers:Object.fromEntries(Object.entries(PROVIDERS).map(([id,p])=>[id,{label:p.label,url:p.url||'',model:p.model||'',needsKey:p.needsKey,leavesComputer:p.leavesComputer}]))};
@@ -126,62 +118,78 @@ app.whenReady().then(async()=>{
     try{const reply=await engine.complete('Reply with one word.','Say OK.');return {ok:true,message:`Connected to ${engine.name}. It replied: “${reply.trim().slice(0,40)}”`};}
     finally{await engine.close();}
   })));
-  ipcMain.handle('setup-status',guarded(async()=>({state:await setup.status(),preflight:await check(),permissions:permissions(),outputDir})));
-  ipcMain.handle('setup-run',guarded(exclusive(async options=>{
-    if(!(await check()).ok)throw new Error('Resolve the computer checks before downloading models.');
+  ipcMain.handle('setup-status',guarded(async()=>({state:await setup.status(),preflight:await check(),permissions:permissions(),mac:isMac})));
+  ipcMain.handle('setup-run',guarded(exclusive(async()=>{
+    if(!(await check()).ok)throw new Error('Fix the items marked ✗ first.');
     const {config}=await readAi();
     const builtIn=config.provider==='local';
-    const answer=await dialog.showMessageBox(window,{type:'question',buttons:['Cancel','Download and set up'],cancelId:0,defaultId:0,
-      message:'Prepare Local Playbooks on this computer?',detail:(builtIn?'Downloads local AI models (about 3 GB, more with audio) and checks them. The built-in Llama model has Meta’s separate model terms. ':`Downloads the name-hiding model (about 1 GB${options?.audio!==false?', plus audio models':''}) and checks your ${PROVIDERS[config.provider].label.replace(/ \(.*\)$/,'')} connection. `)+'No screen or microphone recording takes place. Only continue if you may install software on this computer.'});
+    const answer=await dialog.showMessageBox(window,{type:'question',buttons:['Cancel','Set up'],cancelId:0,defaultId:1,
+      message:'Set up Local Playbooks on this computer?',detail:builtIn?'Downloads the name-hiding model and the built-in AI (about 3 GB) unless they are already here. The built-in Llama model has Meta’s separate terms.':'Downloads the name-hiding model (about 1 GB) unless it is already here, and checks your AI connection.'});
     if(answer.response!==1)return {cancelled:true};
-    return {state:await setup.run({audio:options?.audio!==false})};
+    return {state:await setup.run({audio:false})};
   })));
-  ipcMain.handle('permissions',guarded(async()=>permissions()));
   ipcMain.handle('open-permissions',guarded(async kind=>{
-    if(!['screen','microphone','accessibility'].includes(kind))throw new Error('Unknown permission');
-    const mac={screen:'Privacy_ScreenCapture',microphone:'Privacy_Microphone',accessibility:'Privacy_Accessibility'};
-    if(process.platform==='darwin')return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${mac[kind]}`);
-    if(kind==='microphone')return shell.openExternal('ms-settings:privacy-microphone');
-    return dialog.showMessageBox(window,{message:'Windows manages this permission',detail:'Start a sample recording to check access. If this computer blocks recording, ask its owner or library staff. The app cannot override their settings.'});
+    if(!['screen','microphone'].includes(kind))throw new Error('Unknown permission');
+    if(!isMac)return shell.openExternal('ms-settings:privacy-microphone');
+    if(kind==='screen')spawnSync(binary,['ask'],{timeout:5000}); // adds the app to the list in System Settings
+    return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${{screen:'Privacy_ScreenCapture',microphone:'Privacy_Microphone'}[kind]}`);
   }));
-  ipcMain.handle('capture-start',guarded(exclusive(async options=>{
-    const state=await setup.status();
-    if(!state?.completed)throw new Error('Finish setup first.');
-    if(options?.audio&&!state.audio)throw new Error('Run setup with audio models enabled first.');
-    if(process.platform==='darwin' && options?.audio && !(await systemPreferences.askForMediaAccess('microphone')))throw new Error('Microphone access is denied. Open microphone settings or record without audio.');
-    return capture.start({audio:options?.audio===true});
+
+  ipcMain.handle('record-start',guarded(exclusive(async description=>{
+    if(!isMac)throw new Error('Recording is only available on Mac for now.');
+    if(!(await setup.status())?.completed)throw new Error('Finish setup in Settings first.');
+    if(!screenAllowed()){spawnSync(binary,['ask'],{timeout:5000});throw new Error('Allow Screen Recording for Local Playbooks in System Settings, then quit and reopen the app.');}
+    const {id,folder}=await store.newRecording(cleanDescription(description));
+    recordingId=id;
+    try{await recorder.start(folder);}
+    catch(error){recordingId=null;await fs.rm(folder,{recursive:true,force:true});
+      throw new Error(error.message==='SCREEN_PERMISSION'?'Allow Screen Recording for Local Playbooks in System Settings, then quit and reopen the app.':error.message);}
+    return {id};
   })));
-  ipcMain.handle('capture-stop',guarded(()=>capture.stop()));
-  ipcMain.handle('capture-status',guarded(()=>capture.state));
-  ipcMain.handle('generate',guarded(exclusive(async options=>{
-    if(!['summary','playbook','map'].includes(options?.mode))throw new Error('Choose a report type.');
-    const hours=Number(options.hours);if(!Number.isFinite(hours)||hours<=0||hours>168)throw new Error('Choose a valid time window.');
-    if(!(await setup.status())?.completed)throw new Error('Finish setup first.');
-    const end=new Date(),start=new Date(+end-hours*3600e3);
-    const detector=await createNameDetector({allowDownload:false,cacheDir:modelEnvironment.LOCAL_PLAYBOOKS_PRIVACY_CACHE});
-    if(!detector)throw new Error('Privacy Filter is missing. Run setup again.');
+  ipcMain.handle('record-stop',guarded(async()=>{const count=await recorder.stop();recordingId=null;return {count,waiting:await store.waiting()};}));
+  ipcMain.handle('record-status',guarded(async()=>({state:recorder.state,count:recorder.count,waiting:recorder.child?null:await store.waiting()})));
+  ipcMain.handle('generate',guarded(exclusive(async({id,description}={})=>{
+    if(recorder.child)throw new Error('Press Stop first.');
+    if(!(await setup.status())?.completed)throw new Error('Finish setup in Settings first.');
+    await store.updateRecording(String(id),{description:cleanDescription(description)});
+    send('progress','Getting ready');
+    const detector=await nameDetector({allowDownload:false});
     let engine;
     try{
-      if(options.mode!=='map')engine=await summaryEngine();
-      const result=await capture.withHistory(async({baseUrl,headers})=>{
-        const common={start,end,screenpipeUrl:baseUrl,headers,onStep:message=>send('progress',message)};
-        return options.mode==='map'?runMap({...common,by:'app'}):run({...common,mode:options.mode,engine,nameDetector:detector});
-      });
-      if(!result.markdown)throw new Error('No activity in this window. Record a short sample workflow first.');
-      const markdown=(await redactNames(result.markdown,detector)).text;
-      await fs.mkdir(outputDir,{recursive:true,mode:0o700});
-      const file=path.join(outputDir,`${new Date().toISOString().replace(/[:.]/g,'-')}-${options.mode}.md`);
-      await fs.writeFile(file,markdown,{mode:0o600});return {markdown,file};
+      engine=await summaryEngine();
+      return await store.createReport({recordingId:String(id),detect:detector,engine,onStep:message=>send('progress',message)});
     }finally{await engine?.close();await detector.close();}
   })));
-  ipcMain.handle('open-output',guarded(async()=>{await fs.mkdir(outputDir,{recursive:true,mode:0o700});return shell.openPath(outputDir);}));
-  ipcMain.handle('clear-local-data',guarded(exclusive(async()=>{
-    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['Cancel','Delete this app’s local data'],defaultId:0,cancelId:0,
-      message:'Delete Local Playbooks data on this computer?',detail:'Stops recording and deletes this desktop app’s recordings, reports, models, and setup state. This cannot be undone. Copies you saved elsewhere and older command-line files are not deleted.'});
+
+  ipcMain.handle('reports',guarded(()=>store.listReports()));
+  ipcMain.handle('report',guarded(async id=>({report:await store.readReport(String(id)),chat:await store.chat(String(id))})));
+  ipcMain.handle('picture',guarded((id,name)=>store.picture(String(id),String(name))));
+  ipcMain.handle('picture-remove',guarded(async(id,name)=>{
+    const answer=await dialog.showMessageBox(window,{type:'question',buttons:['Cancel','Remove picture'],cancelId:0,defaultId:0,message:'Remove this picture from the report?',detail:'The step stays. The picture in the report is deleted.'});
     if(answer.response!==1)return {cancelled:true};
-    await capture.stop();await fs.rm(payload,{recursive:true,force:true});return {deleted:true};
+    await store.removePicture(String(id),String(name));return {removed:true};
+  }));
+  ipcMain.handle('ask',guarded(exclusive(async(id,question)=>{
+    const report=await store.readReport(String(id)),history=await store.chat(report.id);
+    const engine=await summaryEngine();
+    try{
+      const text=await askReport({report,screens:await store.screens(report.id),history,question,engine});
+      const chat=[...history,{role:'user',text:String(question).trim().slice(0,2000)},{role:'assistant',text}];
+      await store.saveChat(report.id,chat);return chat;
+    }finally{await engine.close();}
   })));
-  window=new BrowserWindow({width:1080,height:860,minWidth:850,minHeight:680,title:'Local Playbooks',backgroundColor:'#f5f5f0',
+  ipcMain.handle('mic-allow',guarded(async()=>!isMac||systemPreferences.askForMediaAccess('microphone')));
+  ipcMain.handle('transcribe',guarded(exclusive(async samples=>{
+    if(!(samples instanceof Float32Array)||samples.length>16000*300)throw new Error('That recording is too long. Keep it under 5 minutes.');
+    return transcribe(samples,{cacheDir:path.join(payload,'speech'),onProgress:p=>{if(p.status==='progress_total'||p.status==='progress')send('speech-progress',Math.round(p.progress||0));}});
+  })));
+  ipcMain.handle('clear-local-data',guarded(exclusive(async()=>{
+    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['Cancel','Delete everything'],defaultId:0,cancelId:0,
+      message:'Delete Local Playbooks data on this computer?',detail:'Stops recording and deletes this app’s recordings, reports, models, and setup. This cannot be undone.'});
+    if(answer.response!==1)return {cancelled:true};
+    await recorder.stop();await fs.rm(payload,{recursive:true,force:true});return {deleted:true};
+  })));
+  window=new BrowserWindow({width:980,height:780,minWidth:640,minHeight:560,title:'Local Playbooks',backgroundColor:'#f5f5f0',
     webPreferences:{preload:path.join(here,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false}});
   window.webContents.setWindowOpenHandler(()=>({action:'deny'}));window.webContents.on('will-navigate',event=>event.preventDefault());
   await window.loadFile(path.join(here,'index.html'));
@@ -189,6 +197,6 @@ app.whenReady().then(async()=>{
 app.on('window-all-closed',()=>app.quit());
 app.on('before-quit',event=>{
   if(quitting)return;
-  if(busy){event.preventDefault();dialog.showMessageBox(window,{message:'Finish the current task before closing',detail:'Wait for setup or report generation to finish before quitting.'});return;}
-  if(!capture?.child)return;event.preventDefault();quitting=true;capture.stop().finally(()=>app.quit());
+  if(busy){event.preventDefault();dialog.showMessageBox(window,{message:'Finish the current task before closing',detail:'Wait for setup or the report to finish before quitting.'});return;}
+  if(!recorder?.child)return;event.preventDefault();quitting=true;recorder.stop().finally(()=>app.quit());
 });

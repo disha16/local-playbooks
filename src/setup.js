@@ -25,10 +25,11 @@ async function saveState(file, state) {
   await fs.rename(temporary, file);
 }
 export async function preflight({dataDir, binary, helper, ffmpeg, platform=process.platform, arch=process.arch,
-  diskStat=fs.statfs, access=fs.access, hardMinBytes=HARD_MIN_DISK_BYTES}={}) {
+  diskStat=fs.statfs, access=fs.access, hardMinBytes=HARD_MIN_DISK_BYTES,
+  tools=[['Screen recorder',binary],['Audio model setup',helper],['Media tools',ffmpeg]]}={}) {
   const checks = [];
   checks.push({label:'Supported computer',ok:(platform==='win32' && arch==='x64') || (platform==='darwin' && arch==='arm64'),detail:`${platform} ${arch}`});
-  for (const [label, file] of [['Screen recorder',binary],['Audio model setup',helper],['Media tools',ffmpeg]]) {
+  for (const [label, file] of tools) {
     try { if(!file) throw new Error(); await access(file); checks.push({label,ok:true}); }
     catch { checks.push({label,ok:false,detail:'Missing from this installation. Reinstall the complete app.'}); }
   }
@@ -42,7 +43,7 @@ export async function preflight({dataDir, binary, helper, ffmpeg, platform=proce
     const stats=await diskStat(dataDir); const bytes=Number(stats.bavail)*Number(stats.bsize);
     const gb=(bytes/1024**3).toFixed(1);
     if(bytes>=MIN_DISK_BYTES) checks.push({label:'Space for local models',ok:true,detail:`${gb} GB free`});
-    else if(bytes>=hardMinBytes) checks.push({label:'Space for local models',ok:true,warn:true,detail:`${gb} GB free. Enough to start; leave audio off and free more space for longer recordings (8 GB recommended).`});
+    else if(bytes>=hardMinBytes) checks.push({label:'Space for local models',ok:true,warn:true,detail:`${gb} GB free. Enough to start. Free more space for longer recordings (8 GB recommended).`});
     else checks.push({label:'Space for local models',ok:false,detail:`${gb} GB free; at least ${Math.round(hardMinBytes/1024**3)} GB is needed (8 GB recommended).`});
   } catch { checks.push({label:'Space for local models',ok:false,detail:'Free space could not be checked.'}); }
   return {ok:checks.every(c=>c.ok),checks,memoryGB:Math.round(os.totalmem()/1024**3)};
