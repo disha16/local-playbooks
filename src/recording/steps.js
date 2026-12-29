@@ -46,19 +46,19 @@ export function describeAction({ n, main: m, result }) {
   return lines.filter(Boolean).join("\n");
 }
 
-const EXAMPLE = `Example of the log and a good answer:
-Step 1
-App: Safari
-Window: Supplier orders
-The person typed in this window.
-On screen: New order | Item Printer paper | Quantity 12 | Place order
-Step 2
-App: Safari
-Window: Supplier orders
-Clicked: "Place order"
-After that, the screen showed: Order received | Delivery in 2 days
-{"step_1":{"action":"Fill in the new order form in Supplier orders","detail":"Enter the item (printer paper) and the quantity (12)."},"step_2":{"action":"Select “Place order”","detail":"The page confirms the order was received, with delivery in 2 days."}}
-End of example.`;
+const COMMON = new Set(("the and for from with into that this then after before when while your their open enter select click press type fill update check review " +
+  "send submit copy save close complete confirm view read choose edit write create change make note record go new page form window screen button field fields file document " +
+  "details information text data item items app application person user task step steps shown shows appears appear displayed following using used mark marked added").split(" "));
+const keyWords = (s) => [...new Set((s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).filter((w) => !COMMON.has(w)))];
+const stem = (w) => w.slice(0, 5);
+
+/** True when most of the specific words in a sentence were really in the recording. Small models invent. */
+export function isBacked(sentence, source) {
+  const wanted = keyWords(sentence);
+  if (!wanted.length) return true;
+  const known = new Set((source.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).map(stem));
+  return wanted.filter((w) => known.has(stem(w))).length / wanted.length >= 0.6;
+}
 
 export function parseJson(reply) {
   const text = String(reply).replace(/```(?:json)?/g, "");
@@ -75,9 +75,20 @@ async function askJson(engine, prompt, schema) {
   }
 }
 
-function plainStep(m) {
+// These say something left the computer or was finalized, so a click on such a button must back them up.
+const FINAL = /^(send|submit|call|pay|delete|approve|cancel|confirm|place|order)\b/i;
+const finalWithoutClick = (said, m) => FINAL.test(said) && !(m.clicked.toLowerCase().includes(said.split(" ")[0].toLowerCase()));
+
+/** What was recorded, in fixed wording, for when the AI's own wording cannot be trusted. */
+function plainStep(m, previous) {
+  const lines = m.fresh.filter((l) => l !== m.window && l.length > 6 && /[a-z]/i.test(l)).slice(-3);
+  const step = plainAction(m, previous);
+  return { ...step, detail: lines.length ? `The screen shows: ${short(lines.join("; "), 200)}` : step.detail };
+}
+function plainAction(m, previous) {
   if (m.clicked) return { action: `Select “${m.clicked}”`, detail: `In ${m.app}.` };
   if (m.keys > 2) return { action: `Fill in the details in ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
+  if (previous?.window === m.window && previous?.app === m.app && m.fresh.length) return { action: `Update ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
   return { action: `Go to ${m.window ? short(m.window, 60) : m.app}`, detail: m.window ? `In ${m.app}.` : "" };
 }
 
@@ -99,7 +110,7 @@ export async function writeSteps({ moments, description = "", engine, onStep = (
   for (const [index, part] of batches.entries()) {
     onStep(batches.length > 1 ? `Writing the steps (part ${index + 1} of ${batches.length})` : "Writing the steps");
     const numbers = part.map((p) => p.action.n);
-    const prompt = `${EXAMPLE}\n\n${about}Now the real log:\n${part.map((p) => p.text).join("\n\n")}\n\nWrite one instruction for each of steps ${part[0].action.n} to ${part.at(-1).action.n}.
+    const prompt = `${about}Log:\n${part.map((p) => p.text).join("\n\n")}\n\nWrite one instruction for each of steps ${part[0].action.n} to ${part.at(-1).action.n}.
 "action" is what to do, naming the form, button or window. "detail" is one sentence saying which details to enter or check, or what appears afterwards. Use only this log.
 Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":"..."}`).join(",")}}`;
     let written = {};
@@ -110,11 +121,12 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
       const said = clean(w?.action), same = (a, b) => a.toLowerCase().replace(/\W/g, "") === b.toLowerCase().replace(/\W/g, "");
       // A heading copied off the screen is not an instruction, unless it is the button that was clicked.
       const copied = !action.main.clicked && [action.main.window, ...action.main.fresh].some((l) => same(l, said));
-      const good = said.split(" ").length >= 2 && !copied;
-      steps.push({ ...(good ? { action: said, detail: clean(w.detail) } : { ...plainStep(action.main), ...(w && clean(w.detail) ? { detail: clean(w.detail) } : {}) }), moments: action.moments, main: action.main });
+      const source = `${describeAction(action)} ${description}`, detail = clean(w?.detail);
+      const good = said.split(" ").length >= 2 && !copied && isBacked(said, source) && !finalWithoutClick(said, action.main);
+      const plain = plainStep(action.main, steps.at(-1)?.main);
+      steps.push({ action: good ? said : plain.action, detail: detail && isBacked(detail, source) && !same(detail, said) ? detail : good ? "" : plain.detail, moments: action.moments, main: action.main });
     }
   }
-  for (const s of steps) if (s.detail.toLowerCase().replace(/\W/g, "") === s.action.toLowerCase().replace(/\W/g, "")) s.detail = "";
 
   onStep("Writing the summary");
   const list = steps.map((s, i) => `${i + 1}. ${s.action}${s.detail ? ` – ${s.detail}` : ""}`).join("\n");
@@ -122,10 +134,12 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
   try {
     overview = await askJson(engine, `${about}Steps that were recorded:\n${short(list, budget)}\n\nAnswer with JSON: {"title":"name of the task, at most 8 words","summary":"2 or 3 plain sentences saying what was done","decisions":["if/then rules the steps clearly show"],"open_items":["things clearly left unfinished"]}. Use empty lists when the steps do not show any.`, OVERVIEW_SCHEMA);
   } catch (error) { if (!(error instanceof SyntaxError || /usable answer/.test(error.message))) throw error; }
-  const strings = (v) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string").map(clean).filter((x) => x.length > 3 && !/^(none|n\/a|no )/i.test(x)).slice(0, 8);
+  const recorded = `${list} ${description} ${moments.map((m) => `${m.app} ${m.window} ${m.fresh.join(" ")}`).join(" ")}`;
+  const backed = (v) => (isBacked(clean(v), recorded) ? clean(v) : "");
+  const strings = (v) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string").map(backed).filter((x) => x.length > 3 && !/^(none|n\/a|no )/i.test(x)).slice(0, 8);
   return {
-    title: short(clean(overview.title) || short(description, 60) || "Recorded task", 90),
-    summary: clean(overview.summary), decisions: strings(overview.decisions), openItems: strings(overview.open_items),
+    title: short(backed(overview.title) || short(description, 60) || "Recorded task", 90),
+    summary: backed(overview.summary), decisions: strings(overview.decisions), openItems: strings(overview.open_items),
     steps: steps.map((s) => ({ ...s, picture: s.main, seconds: Math.round(s.moments.reduce((t, m) => t + (m.end - m.start), 0) / 1000) })),
   };
 }

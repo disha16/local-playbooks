@@ -9,7 +9,7 @@ import { redact } from "../src/redact.js";
 import { redactNames, findPrivatePhrases } from "../src/names.js";
 import { createHider } from "../src/recording/hide.js";
 import { toMoments } from "../src/recording/moments.js";
-import { toActions, writeSteps, parseJson } from "../src/recording/steps.js";
+import { toActions, writeSteps, parseJson, isBacked } from "../src/recording/steps.js";
 import { askReport } from "../src/recording/chat.js";
 import { Store } from "../src/recording/store.js";
 import { ScreenRecorder } from "../src/recording/recorder.js";
@@ -106,4 +106,17 @@ test("Ollama is asked for a reading limit big enough for the prompt", async (t) 
 test("silence is not turned into words", () => {
   assert.equal(isSilent(new Float32Array(16000)), true);
   assert.equal(isSilent(Float32Array.from({ length: 16000 }, (_, i) => 0.1 * Math.sin(i / 10))), false);
+});
+test("steps the recording does not back up are replaced", async () => {
+  const moments = toMoments([shot(1, "TextEdit", ["Prior authorization tracker", "Status: Sent, pending review"])]);
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? '{"title":"Order printer paper","summary":"Confirmed the supplier order for printer paper.","decisions":[],"open_items":[]}' : '{"step_1":{"action":"Fill in the new order form in Supplier orders","detail":"Enter the item (printer paper) and the quantity (12)."}}' };
+  const guide = await writeSteps({ moments, engine });
+  assert.doesNotMatch(JSON.stringify([guide.title, guide.summary, guide.steps.map((s) => [s.action, s.detail])]), /printer|order|Supplier/);
+  assert.match(guide.steps[0].detail, /Status: Sent/);
+  assert.equal(isBacked("Update the status to Sent", "Status: Sent"), true);
+});
+test("a step never claims something was sent unless a button for it was clicked", async () => {
+  const moments = toMoments([shot(1, "TextEdit", ["Status: Not sent"], { click: [0.9, 0.9] }), shot(2, "TextEdit", ["Status: Sent today"], { click: [0.9, 0.9] })]);
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : '{"step_1":{"action":"Open TextEdit window","detail":""},"step_2":{"action":"Send TextEdit window","detail":""}}' };
+  assert.deepEqual((await writeSteps({ moments, engine })).steps.map((s) => s.action), ["Open TextEdit window", "Update TextEdit window"]);
 });

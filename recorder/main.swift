@@ -219,6 +219,9 @@ func option(_ name: String) -> String? {
     return all[i + 1]
 }
 
+/// Kept for the life of the program. A local array is freed early by the optimizer, and Stop is never heard.
+var stopSignals: [DispatchSourceSignal] = []
+
 switch CommandLine.arguments.dropFirst().first {
 case "--version":
     print("playbooks-recorder 1.0")
@@ -238,12 +241,11 @@ case "record":
     guard let recorder = try? Recorder(folder: URL(fileURLWithPath: out), interval: Double(option("--interval") ?? "") ?? 1, excluded: excluded) else {
         say(["event": "error", "error": "folder"]); exit(4)
     }
-    var stops: [DispatchSourceSignal] = []
     for name in [SIGTERM, SIGINT] {
         signal(name, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: name, queue: .main)
         source.setEventHandler { recorder.finish() }
-        source.resume(); stops.append(source)
+        source.resume(); stopSignals.append(source)
     }
     let timer = Timer(timeInterval: 0.05, repeats: true) { _ in recorder.tick() }
     RunLoop.main.add(timer, forMode: .common)
