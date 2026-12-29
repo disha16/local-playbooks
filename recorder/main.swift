@@ -131,6 +131,117 @@ func writeJPEG(_ image: CGImage, to url: URL, maxWidth: Int = 1600) -> (Int, Int
     return (output.width, output.height)
 }
 
+// MARK: - What the app itself says (optional)
+//
+// Only used when Accessibility is allowed. Everything works without it; every call has a short
+// limit, and an unfinished answer is thrown away so the picture is used instead.
+
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+func string(_ element: AXUIElement, _ name: String) -> String {
+    let value = attribute(element, name)
+    return ((value as? String) ?? (value as? NSNumber)?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+func children(_ element: AXUIElement, _ name: String = kAXChildrenAttribute) -> [AXUIElement] {
+    (attribute(element, name) as? [AnyObject] ?? []).filter { CFGetTypeID($0) == AXUIElementGetTypeID() }.map { $0 as! AXUIElement }
+}
+func frame(_ element: AXUIElement) -> CGRect? {
+    guard let position = attribute(element, kAXPositionAttribute), let size = attribute(element, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero, extent = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+    return CGRect(origin: point, size: extent)
+}
+func cellText(_ cell: AXUIElement, depth: Int = 0) -> String {
+    if string(cell, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return "" }
+    let value = string(cell, kAXValueAttribute)
+    if !value.isEmpty { return String(value.prefix(200)) }
+    if depth < 4 {
+        let inner = children(cell).prefix(6).map { cellText($0, depth: depth + 1) }.filter { !$0.isEmpty }
+        if !inner.isEmpty { return String(inner.joined(separator: " ").prefix(200)) }
+    }
+    return depth == 0 ? "" : String(string(cell, kAXTitleAttribute).prefix(200))
+}
+
+/// The visible tables in the window in front, as rows of cells laid out by where each cell is.
+func readTables(of target: Target, limit: Double = 0.35) -> [[String: Any]] {
+    guard AXIsProcessTrusted() else { return [] }
+    let stop = Date().addingTimeInterval(limit), app = AXUIElementCreateApplication(target.window.pid)
+    AXUIElementSetMessagingTimeout(app, 0.15)
+    guard let focused = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else { return [] }
+    var queue = [focused as! AXUIElement], at = 0, found: [[String: Any]] = []
+    while at < queue.count && at < 1500 {
+        if Date() > stop { return [] }
+        let element = queue[at]; at += 1
+        guard string(element, kAXRoleAttribute) == kAXTableRole else { queue.append(contentsOf: children(element)); continue }
+        guard let area = frame(element)?.intersection(target.window.frame), area.width > 40, area.height > 20 else { continue }
+        var cells = children(element, "AXVisibleCells")
+        if cells.isEmpty {
+            var rows = children(element, kAXVisibleRowsAttribute)
+            if rows.isEmpty { rows = children(element, kAXRowsAttribute) }
+            if rows.isEmpty { rows = children(element).filter { string($0, kAXRoleAttribute) == kAXRowRole } }
+            cells = rows.prefix(80).flatMap { children($0) }
+        }
+        if cells.isEmpty { cells = children(element).filter { string($0, kAXRoleAttribute) == kAXCellRole } }
+        var placed: [(CGRect, String)] = []
+        for cell in cells.prefix(1200) {
+            if Date() > stop { return [] }
+            guard let box = frame(cell), box.width > 1, box.height > 1, area.contains(CGPoint(x: box.midX, y: box.midY)) else { continue }
+            let text = cellText(cell)
+            if !text.isEmpty { placed.append((box, text)) }
+        }
+        var titles: [(CGRect, String)] = []
+        if let header = attribute(element, kAXHeaderAttribute), CFGetTypeID(header) == AXUIElementGetTypeID() {
+            for item in children(header as! AXUIElement) { if let box = frame(item) { titles.append((box, string(item, kAXTitleAttribute))) } }
+        }
+        if placed.count < 2 { continue }
+        var tops: [CGFloat] = [], lefts: [CGFloat] = []
+        for (box, _) in placed {
+            if !tops.contains(where: { abs($0 - box.minY) < 4 }) { tops.append(box.minY) }
+            if !lefts.contains(where: { abs($0 - box.minX) < 4 }) { lefts.append(box.minX) }
+        }
+        tops.sort(); lefts.sort()
+        if lefts.count > 40 || tops.count > 200 { continue }
+        var rows = tops.map { _ in lefts.map { _ in "" } }
+        for (box, text) in placed {
+            if let r = tops.firstIndex(where: { abs($0 - box.minY) < 4 }), let c = lefts.firstIndex(where: { abs($0 - box.minX) < 4 }) { rows[r][c] = text }
+        }
+        let whole = target.frame
+        var table: [String: Any] = ["rows": rows, "b": [(area.minX - whole.minX) / whole.width, (area.minY - whole.minY) / whole.height, area.width / whole.width, area.height / whole.height].map(Double.init)]
+        if titles.contains(where: { !$0.1.isEmpty }) {
+            table["header"] = lefts.map { left in titles.first(where: { abs($0.0.minX - left) < 12 })?.1 ?? "" }
+        }
+        found.append(table)
+        if found.count >= 3 { break }
+    }
+    return found
+}
+
+/// The name of the button, link or field under a click. A field's contents are never read here.
+func clickedElement(at point: CGPoint) -> [String: String]? {
+    guard AXIsProcessTrusted() else { return nil }
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.1)
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, var element = hit else { return nil }
+    let named: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTextField", "AXTextArea", "AXComboBox", "AXDisclosureTriangle"]
+    for _ in 0..<4 {
+        let role = string(element, kAXRoleAttribute)
+        if named.contains(role) {
+            for key in [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue"] {
+                let name = string(element, key)
+                if !name.isEmpty { return ["role": role, "name": String(name.prefix(120))] }
+            }
+            return nil
+        }
+        guard let parent = attribute(element, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+        element = parent as! AXUIElement
+    }
+    return nil
+}
+
 // MARK: - Recording
 
 final class Recorder {
@@ -179,11 +290,14 @@ final class Recorder {
         lastPrint = print; lastKey = key
         let keyCount = CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
         let typed = Int(keyCount &- keys); keys = keyCount
-        let time = Date().timeIntervalSince1970 * 1000
+        let taken = Date(), time = taken.timeIntervalSince1970 * 1000
+        let element = point.flatMap { clickedElement(at: $0) }
         lock.lock(); waiting += 1; lock.unlock()
         work.async { [self] in
             defer { lock.lock(); waiting -= 1; lock.unlock() }
             autoreleasepool {
+                // Read late, the table would no longer match the picture.
+                let tables = Date().timeIntervalSince(taken) < 0.3 ? readTables(of: target) : []
                 guard let lines = try? readText(image) else { return }
                 let text = key + "\n" + lines.compactMap { $0["t"] as? String }.joined(separator: "\n")
                 if point == nil && text == lastText { return }
@@ -193,6 +307,8 @@ final class Recorder {
                 count += 1
                 var shot: [String: Any] = ["i": count, "time": time.rounded(), "app": target.app, "bundle": target.bundle,
                                            "window": target.window.title, "file": name, "width": size.0, "height": size.1, "keys": typed, "lines": lines]
+                if !tables.isEmpty { shot["tables"] = tables }
+                if let element { shot["target"] = element }
                 if let point {
                     shot["click"] = [(point.x - target.frame.minX) / target.frame.width, (point.y - target.frame.minY) / target.frame.height].map(Double.init)
                 }
@@ -226,7 +342,7 @@ switch CommandLine.arguments.dropFirst().first {
 case "--version":
     print("playbooks-recorder 1.0")
 case "check":
-    say(["screen": CGPreflightScreenCaptureAccess()])
+    say(["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()])
 case "ask":
     say(["screen": CGRequestScreenCaptureAccess()])
 case "read":

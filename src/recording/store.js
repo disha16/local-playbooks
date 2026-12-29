@@ -2,6 +2,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { readShots, shotText, toMoments } from "./moments.js";
+import { tableOf, labelledCells } from "./tables.js";
 import { createHider } from "./hide.js";
 import { coverPicture } from "./picture.js";
 import { writeSteps } from "./steps.js";
@@ -44,10 +45,12 @@ export class Store {
     const moments = toMoments(shots);
     onStep("Hiding private details");
     const used = new Set(moments.map((m) => m.shot));
-    const hider = await createHider({ detect, apps: [...new Set(shots.map((s) => s.app))],
-      texts: [about.description || "", ...moments.map((m) => m.window), ...[...used].map(shotText), ...moments.flatMap((m) => [m.clicked, ...m.fresh, ...[...m.changes, ...m.views.flatMap((v) => v.changes)].flatMap((c) => [c.before, c.after, c.label]), ...m.views.map((v) => v.text)])],
+    const cells = [...new Set(moments.flatMap((m) => [m.shot, ...m.viewShots]).map(tableOf).filter(Boolean).flatMap(labelledCells))];
+    const hider = await createHider({ detect, cells, apps: [...new Set(shots.map((s) => s.app))],
+      texts: [about.description || "", ...cells, ...moments.map((m) => m.window), ...[...used].map(shotText), ...moments.flatMap((m) => [m.clicked, ...m.fresh, ...[...m.changes, ...m.views.flatMap((v) => v.changes)].flatMap((c) => [c.before, c.after, c.label]), ...m.views.map((v) => v.text)])],
       onPart: (n, total) => total > 1 && onStep(`Hiding private details (${n} of ${total})`) });
-    const hideChange = (c) => ({ before: hider.hide(c.before), after: hider.hide(c.after), label: hider.hide(c.label) });
+    const hideChange = (c) => ({ before: hider.hide(c.before), after: hider.hide(c.after), label: hider.hide(c.label),
+      ...(c.column ? { column: c.column, row: hider.hide(c.row) } : {}), ...(c.newRow ? { newRow: true } : {}) });
     const safe = moments.map((m) => ({ ...m, window: hider.hide(m.window), clicked: hider.hide(m.clicked), fresh: m.fresh.map(hider.hide), views: m.views.map((v) => ({ text: hider.hide(v.text), changes: v.changes.map(hideChange) })),
       changes: m.changes.map(hideChange) }));
     const description = hider.hide(about.description || "");

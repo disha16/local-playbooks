@@ -3,7 +3,7 @@
 import { findPrivatePhrases, wholeWords } from "../names.js";
 import { PATTERNS } from "../redact.js";
 
-export async function createHider({ texts, detect, apps = [], onPart }) {
+export async function createHider({ texts, detect, apps = [], cells = [], onPart }) {
   const unique = [...new Set(texts.flatMap((t) => t.split("\n")).map((l) => l.trim()).filter((l) => l.length > 1))];
   const found = detect ? await findPrivatePhrases(unique.join("\n"), detect, { allow: apps, onPart }) : new Map();
   const rules = [];
@@ -15,6 +15,11 @@ export async function createHider({ texts, detect, apps = [], onPart }) {
       if (piece !== phrase && piece.length >= 3 && (tag !== "NAME" || /^\p{Lu}/u.test(piece)) && !(tag === "ADDRESS" && /^\d+$/.test(piece)))
         rules.push([tag, wholeWords(piece)]);
     }
+  }
+  // A value can be private only because of its column heading, such as a number under "MRN".
+  for (const cell of cells) {
+    const value = cell.slice(cell.indexOf(": ") + 2);
+    for (const [tag, re] of PATTERNS) if (value.length >= 4 && [...cell.matchAll(re)].some((m) => m.index < cell.length - value.length)) rules.push([tag, wholeWords(value)]);
   }
   rules.push(...PATTERNS);
   return makeHider(rules);

@@ -10,6 +10,7 @@ import { redactNames, findPrivatePhrases } from "../src/names.js";
 import { createHider } from "../src/recording/hide.js";
 import { toMoments } from "../src/recording/moments.js";
 import { toActions, writeSteps, parseJson, isBacked } from "../src/recording/steps.js";
+import { tableOf, tableLines } from "../src/recording/tables.js";
 import { lineChanges, sayChange, keepsChanges } from "../src/recording/changes.js";
 import { askReport } from "../src/recording/chat.js";
 import { Store } from "../src/recording/store.js";
@@ -190,4 +191,37 @@ test("clicks on nothing readable do not repeat the same step", async () => {
   const guide = await writeSteps({ moments, engine });
   assert.equal(guide.steps.length, 1);
   assert.equal(guide.steps[0].moments.length, 3);
+});
+// A sheet as it is read off a picture: columns 0.15 apart, words with their own boxes.
+const sheet = (i, rows, extra = {}) => ({ ...shot(i, "Excel", []), width: 1400, height: 900, lines: rows.flatMap((r, y) => r.map((t, x) => {
+  let at = 0; const top = 0.3 + y * 0.03;
+  const w = t.split(" ").map((word) => { const s = at; at += word.length + 1; return { s, e: s + word.length, b: [0.05 + x * 0.15 + s * 0.006, top, word.length * 0.006, 0.014] }; });
+  return { t, b: [0.05 + x * 0.15, top, t.length * 0.006, 0.014], w };
+}).filter((l) => l.t)), ...extra });
+const HEAD = ["Reference", "MRN", "Procedure", "Status"];
+const ROWS = [HEAD, ["PA-20391", "448812", "CT chest", "Approved"], ["PA-20417", "559923", "MRI lumbar", "New"]];
+const edited = (r, c, value) => ROWS.map((row, y) => row.map((v, x) => (y === r && x === c ? value : v)));
+test("a table on a picture is read into rows and columns", () => {
+  assert.deepEqual(tableLines(tableOf(sheet(1, ROWS))), ["| Reference | MRN | Procedure | Status |", "| --- | --- | --- | --- |", "| PA-20391 | 448812 | CT chest | Approved |", "| PA-20417 | 559923 | MRI lumbar | New |"]);
+  assert.equal(tableOf(shot(1, "Log", ["Dear team", "Please review the request", "Thanks"])), null);
+});
+test("an edited cell is named by its heading and row", () => {
+  const said = (a, b) => lineChanges(sheet(1, a), sheet(2, b), { typed: true }).map(sayChange);
+  assert.deepEqual(said(ROWS, edited(2, 3, "Pending")), ["Change Status from “New” to “Pending” for PA-20417"]);
+  assert.deepEqual(said(ROWS, [...ROWS, ["PA-20433", "661034", "X-ray knee", "New"]]), ["Add a row with Reference: PA-20433, MRN: 661034, Procedure: X-ray knee, Status: New"]);
+  assert.deepEqual(said(ROWS, edited(2, 3, "")), [], "text that could not be read is not a cleared cell");
+  assert.deepEqual(said(ROWS, [HEAD, ["PA-30001", "111222", "Ultrasound", "Closed"], ["PA-30002", "333444", "Biopsy", "Denied"]]), [], "scrolling is not editing");
+});
+test("the app's own table is used when shared, and is not needed", () => {
+  const own = (i, rows) => sheet(i, ROWS, { tables: [{ b: [0, 0.2, 1, 0.5], rows: [["A", "B", "C", "D"], ...rows] }] });
+  assert.deepEqual(lineChanges(own(1, ROWS), own(2, edited(1, 3, "Denied"))).map(sayChange), ["Change Status from “Approved” to “Denied” for PA-20391"]);
+  assert.deepEqual(lineChanges(own(1, ROWS), own(2, edited(1, 3, ""))).map(sayChange), ["Clear Status for PA-20391"]);
+});
+test("a number that is private only because of its column heading is hidden", async () => {
+  const hider = await createHider({ texts: [], cells: ["Reference: PA-20417", "MRN: 559923"] });
+  assert.equal(hider.hide("| PA-20417 | 559923 | MRI lumbar |"), "| PA-20417 | [ID] | MRI lumbar |");
+});
+test("the name of a clicked button comes from the app when it is shared", () => {
+  const [m] = toMoments([shot(1, "Form", ["Something else"], { click: [0.02, 0.11], target: { role: "AXButton", name: "Submit request" } })]);
+  assert.equal(m.clicked, "Submit request");
 });

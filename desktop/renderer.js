@@ -122,7 +122,7 @@ async function refreshSetup(){
   const info=await api.setupStatus();ready=info.state?.completed===true&&info.preflight.ok&&info.mac;
   $('checks').replaceChildren(...info.preflight.checks.map(c=>el('p',{className:c.ok?'':'error'},`${c.ok?(c.warn?'⚠':'✓'):'✗'} ${c.label}${c.detail?`: ${c.detail}`:''}`)));
   $('setup').textContent=info.state?.completed?'Check models again':'Set up';$('setup').disabled=!info.preflight.ok;
-  $('permissions').textContent=`Screen Recording: ${info.permissions.screen} · Microphone: ${info.permissions.microphone}`;
+  $('permissions').textContent=`Screen Recording: ${info.permissions.screen} · Microphone: ${info.permissions.microphone} · Accessibility: ${info.permissions.accessibility}`;
   if(!info.mac)say('record-status','Recording is only available on Mac for now.');
   else if(!ready)say('record-status','Finish setup in Settings to start.');
   draw();
@@ -130,7 +130,7 @@ async function refreshSetup(){
 const settle=fn=>async()=>{if(working)return;working=true;draw();try{await fn();}catch(e){say('settings-status',plain(e),true);say('setup-progress',plain(e),true);}working=false;draw();};
 $('setup').onclick=settle(async()=>{const r=await api.setup();if(!r.cancelled){await refreshSetup();say('setup-progress','Setup is complete.');say('record-status','');}});
 $('recheck').onclick=settle(refreshSetup);
-for(const kind of ['screen','microphone'])$(`${kind}-permission`).onclick=()=>api.openPermission(kind);
+for(const kind of ['screen','microphone','accessibility'])$(`${kind}-permission`).onclick=()=>api.openPermission(kind);
 $('clear').onclick=settle(async()=>{const r=await api.clear();if(r.deleted){waiting=null;await refreshSetup();say('settings-status','Everything was deleted.');}});
 api.onSetupProgress(v=>say('setup-progress',`${{privacy:'Name-hiding model',summary:'AI'}[v.phase]||'Setup'}: ${v.status}${Number.isFinite(v.percent)?` · ${v.percent}%`:''}`,v.status==='failed'));
 function aiFields(){

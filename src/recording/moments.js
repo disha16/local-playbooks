@@ -3,6 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { lineChanges } from "./changes.js";
+import { tableOf, tableLines } from "./tables.js";
 
 export async function readShots(folder) {
   const raw = await fs.readFile(path.join(folder, "shots.jsonl"), "utf8").catch(() => "");
@@ -12,11 +13,16 @@ export async function readShots(folder) {
 }
 
 const clean = (s) => s.replace(/\s+/g, " ").trim();
-export const shotText = (shot) => shot.lines.map((l) => clean(l.t)).filter((t) => t.length > 1).join("\n");
+export const shotText = (shot) => {
+  const table = tableOf(shot);
+  return [...shot.lines.filter((l) => !table?.covered.has(l)).map((l) => clean(l.t)).filter((t) => t.length > 1), ...(table ? tableLines(table) : [])].join("\n");
+};
 
 /** The text under (or right next to) a click. */
 export function clickedText(shot) {
   if (!shot.click) return "";
+  // The app told us what was clicked (Accessibility, optional). A field's own name, never its contents.
+  if (shot.target?.name && clean(shot.target.name).length <= 80) return clean(shot.target.name);
   const [x, y] = shot.click;
   let best = "", bestDistance = 0.02;
   for (const { t, b: [left, top, w, h] } of shot.lines) {
@@ -36,7 +42,7 @@ function toViews(shots, base, window, typed, max = 4) {
     return fresh.length > 0 && fresh.every((l) => next.has(l));
   });
   if (kept.length > max) kept = [kept[0], ...kept.slice(-(max - 1))];
-  return kept.map((shot, i) => ({ text: shotText(shot), changes: lineChanges(i ? kept[i - 1] : base, shot, { window, typed }) }));
+  return kept.map((shot, i) => ({ shot, text: shotText(shot), changes: lineChanges(i ? kept[i - 1] : base, shot, { window, typed }) }));
 }
 
 export function toMoments(shots, { maxMoments = 60 } = {}) {
@@ -63,7 +69,7 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
       click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh, changed: known && fresh.length > 0, base, shots: [shot] });
   }
   for (const [i, m] of moments.entries()) m.end = Math.max(m.end, Math.min(moments[i + 1]?.start ?? m.end, m.end + 60e3));
-  for (const m of moments) { m.changes = lineChanges(m.base, m.shot, { window: m.window, typed: m.keys > 2 }); m.views = toViews(m.shots, m.base, m.window, m.keys > 2); delete m.base; delete m.shots; }
+  for (const m of moments) { m.changes = lineChanges(m.base, m.shot, { window: m.window, typed: m.keys > 2 }); m.views = toViews(m.shots, m.base, m.window, m.keys > 2); m.viewShots = m.views.map((v) => v.shot); delete m.base; delete m.shots; }
   // Repeated clicks on nothing readable add no information.
   moments = moments.filter((m, i) => !(m.click && !m.clicked && !m.fresh.length && !m.keys && moments[i - 1]?.key === m.key));
   while (moments.length > maxMoments) {

@@ -68,7 +68,7 @@ app.whenReady().then(async()=>{
   const binary=path.join(captureDirectory(app.isPackaged?process.resourcesPath:null),RECORDER_NAME);
   // Asked fresh each time: macOS caches the answer inside a running app.
   const screenAllowed=()=>{if(!isMac)return false;try{return JSON.parse(spawnSync(binary,['check'],{encoding:'utf8',timeout:5000}).stdout).screen===true;}catch{return false;}};
-  const permissions=()=>({screen:screenAllowed()?'granted':'not granted',microphone:systemPreferences.getMediaAccessStatus('microphone')});
+  const permissions=()=>({screen:screenAllowed()?'granted':'not granted',microphone:systemPreferences.getMediaAccessStatus('microphone'),accessibility:isMac&&systemPreferences.isTrustedAccessibilityClient(false)?'granted':'off (optional)'});
   const check=async()=>{const {config}=await readAi();return preflight({tools:[['Screen recorder',binary]],dataDir:payload,hardMinBytes:config.provider==='local'?HARD_MIN_DISK_BYTES:HARD_MIN_DISK_BYTES_REMOTE_AI});};
   recorder=new ScreenRecorder({binary,exclude:[APP_ID],onUpdate:s=>send('record-state',s)});
   const nameDetector=async options=>{
@@ -129,10 +129,11 @@ app.whenReady().then(async()=>{
     return {state:await setup.run({audio:false})};
   })));
   ipcMain.handle('open-permissions',guarded(async kind=>{
-    if(!['screen','microphone'].includes(kind))throw new Error('Unknown permission');
+    if(!['screen','microphone','accessibility'].includes(kind))throw new Error('Unknown permission');
     if(!isMac)return shell.openExternal('ms-settings:privacy-microphone');
     if(kind==='screen')spawnSync(binary,['ask'],{timeout:5000}); // adds the app to the list in System Settings
-    return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${{screen:'Privacy_ScreenCapture',microphone:'Privacy_Microphone'}[kind]}`);
+    if(kind==='accessibility')systemPreferences.isTrustedAccessibilityClient(true); // same, for the optional extra
+    return shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${{screen:'Privacy_ScreenCapture',microphone:'Privacy_Microphone',accessibility:'Privacy_Accessibility'}[kind]}`);
   }));
 
   ipcMain.handle('record-start',guarded(exclusive(async description=>{

@@ -52,7 +52,11 @@ export function describeAction({ n, main: m, moments }) {
   for (const [i, v] of views.entries()) {
     lines.push(`Screenshot ${i + 1} of ${views.length}${v.window && v.window !== m.window ? ` (window: ${short(v.window, 80)})` : ""}:`);
     if (v.changes.length) lines.push(`  Changed since the screenshot before: ${v.changes.map(sayChange).join("; ")}`);
-    lines.push(`  Text: ${listLines(v.text.split("\n"), Math.floor(6000 / views.length))}`);
+    const room = Math.floor(6000 / views.length), all = v.text.split("\n"), rows = all.filter((l) => /^\|.*\|$/.test(l));
+    const text = listLines(all.filter((l) => !rows.includes(l)), rows.length ? room / 2 : room);
+    if (text) lines.push(`  Text: ${text}`);
+    // Tables stay in rows and columns, so a value keeps its heading.
+    if (rows.length) { let used = 0; lines.push(`  Table:\n${rows.filter((l) => (used += l.length + 1) <= room / 2).join("\n")}`); }
   }
   return lines.filter(Boolean).join("\n");
 }
