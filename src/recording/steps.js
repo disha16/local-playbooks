@@ -1,3 +1,5 @@
+import { sayChange } from "./changes.js";
+
 // Writes the guide. The AI reads redacted text only; it never gets the pictures. Every
 // step comes from a recorded screen, so the AI cannot add steps that never happened.
 export const SYSTEM = `You are an operations manager documenting how a task is done, so a new team member can repeat it.
@@ -29,7 +31,12 @@ export function toActions(moments) {
   const actions = [];
   for (const m of moments) {
     const last = actions.at(-1);
-    const acted = m.click || m.keys > 2;
+    const edited = !m.clicked && m.changes?.length > 0;
+    const acted = m.click || m.keys > 2 || (edited && m.keys > 0);
+    // Clicking into a field and then changing it is one step, not two.
+    if (edited && last?.main.clicked && last.moments.length === 1 && last.main.key === m.key && m.changes.some((c) => [c.before, c.label].includes(last.main.clicked))) {
+      last.moments.push(m); last.main = m; continue;
+    }
     if (!acted && last && last.moments[0].app === m.app && last.moments.at(-1).click) { last.moments.push(m); last.result.push(...m.fresh); continue; }
     actions.push({ n: actions.length + 1, moments: [m], main: m, result: [] });
   }
@@ -79,6 +86,14 @@ async function askJson(engine, prompt, schema) {
 const FINAL = /^(send|submit|call|pay|delete|approve|cancel|confirm|place|order)\b/i;
 const finalWithoutClick = (said, m) => FINAL.test(said) && !(m.clicked.toLowerCase().includes(said.split(" ")[0].toLowerCase()));
 
+/** The exact edits, when they could be read off the screen. The AI is not asked to word these. */
+function editStep(m) {
+  if (m.clicked || !m.changes?.length) return null;
+  const said = [...new Set(m.changes.map(sayChange))];
+  return said.length === 1 ? { action: said[0], detail: "" }
+    : { action: `${m.keys > 2 ? "Fill in the details in" : "Update"} ${m.window ? short(m.window, 60) : m.app}`, detail: said.map((s) => `${s}.`).join(" ") };
+}
+
 /** What was recorded, in fixed wording, for when the AI's own wording cannot be trusted. */
 function plainStep(m, previous) {
   const lines = m.fresh.filter((l) => l !== m.window && l.length > 6 && /[a-z]/i.test(l)).slice(-3);
@@ -109,13 +124,16 @@ export async function writeSteps({ moments, description = "", engine, onStep = (
   const steps = [];
   for (const [index, part] of batches.entries()) {
     onStep(batches.length > 1 ? `Writing the steps (part ${index + 1} of ${batches.length})` : "Writing the steps");
-    const numbers = part.map((p) => p.action.n);
-    const prompt = `${about}Log:\n${part.map((p) => p.text).join("\n\n")}\n\nWrite one instruction for each of steps ${part[0].action.n} to ${part.at(-1).action.n}.
+    const worded = part.filter((p) => !editStep(p.action.main));
+    const numbers = worded.map((p) => p.action.n);
+    const prompt = `${about}Log:\n${part.map((p) => p.text).join("\n\n")}\n\nWrite one instruction for each of these steps: ${numbers.join(", ")}.
 "action" is what to do, naming the form, button or window. "detail" is one sentence saying which details to enter or check, or what appears afterwards. Use only this log.
 Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":"..."}`).join(",")}}`;
     let written = {};
-    try { written = await askJson(engine, prompt, stepsSchema(numbers)); } catch (error) { if (!(error instanceof SyntaxError || /usable answer/.test(error.message))) throw error; }
+    if (numbers.length) try { written = await askJson(engine, prompt, stepsSchema(numbers)); } catch (error) { if (!(error instanceof SyntaxError || /usable answer/.test(error.message))) throw error; }
     for (const { action } of part) {
+      const edit = editStep(action.main);
+      if (edit) { steps.push({ ...edit, moments: action.moments, main: action.main }); continue; }
       const w = written?.[`step_${action.n}`];
       // If the AI skips a step or writes nothing useful, say what was recorded instead.
       const said = clean(w?.action), same = (a, b) => a.toLowerCase().replace(/\W/g, "") === b.toLowerCase().replace(/\W/g, "");

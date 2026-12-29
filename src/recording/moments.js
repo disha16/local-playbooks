@@ -2,6 +2,7 @@
 // another window, or a finished bit of typing.
 import fs from "node:fs/promises";
 import path from "node:path";
+import { lineChanges } from "./changes.js";
 
 export async function readShots(folder) {
   const raw = await fs.readFile(path.join(folder, "shots.jsonl"), "utf8").catch(() => "");
@@ -28,6 +29,7 @@ export function clickedText(shot) {
 
 export function toMoments(shots, { maxMoments = 60 } = {}) {
   const seen = new Map(); // window -> lines already on it
+  const latest = new Map(); // window -> its last picture, to compare with
   let moments = [];
   for (const shot of shots) {
     const key = `${shot.bundle}|${shot.window}`;
@@ -35,6 +37,8 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
     const lines = shotText(shot).split("\n").filter(Boolean);
     const fresh = lines.filter((l) => !before.has(l.toLowerCase()));
     seen.set(key, new Set(lines.map((l) => l.toLowerCase())));
+    const base = latest.get(key) || shot;
+    latest.set(key, shot);
     const last = moments.at(-1);
     const clicked = clickedText(shot);
     if (last && last.key === key && !shot.click && !last.click) {
@@ -44,9 +48,10 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
       continue;
     }
     moments.push({ key, app: shot.app, window: clean(shot.window || ""), shot, start: shot.time, end: shot.time,
-      click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh, changed: known && fresh.length > 0 });
+      click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh, changed: known && fresh.length > 0, base });
   }
   for (const [i, m] of moments.entries()) m.end = Math.max(m.end, Math.min(moments[i + 1]?.start ?? m.end, m.end + 60e3));
+  for (const m of moments) { m.changes = lineChanges(m.base, m.shot, { window: m.window, typed: m.keys > 2 }); delete m.base; }
   // Repeated clicks on nothing readable add no information.
   moments = moments.filter((m, i) => !(m.click && !m.clicked && !m.fresh.length && !m.keys && moments[i - 1]?.key === m.key));
   while (moments.length > maxMoments) {

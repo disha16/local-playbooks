@@ -10,6 +10,7 @@ import { redactNames, findPrivatePhrases } from "../src/names.js";
 import { createHider } from "../src/recording/hide.js";
 import { toMoments } from "../src/recording/moments.js";
 import { toActions, writeSteps, parseJson, isBacked } from "../src/recording/steps.js";
+import { lineChanges, sayChange } from "../src/recording/changes.js";
 import { askReport } from "../src/recording/chat.js";
 import { Store } from "../src/recording/store.js";
 import { ScreenRecorder } from "../src/recording/recorder.js";
@@ -116,7 +117,7 @@ test("steps the recording does not back up are replaced", async () => {
   assert.equal(isBacked("Update the status to Sent", "Status: Sent"), true);
 });
 test("a step never claims something was sent unless a button for it was clicked", async () => {
-  const moments = toMoments([shot(1, "TextEdit", ["Status: Not sent"], { click: [0.9, 0.9] }), shot(2, "TextEdit", ["Status: Sent today"], { click: [0.9, 0.9] })]);
+  const moments = toMoments([shot(1, "TextEdit", ["Not ready yet"], { click: [0.9, 0.9] }), shot(2, "TextEdit", ["All ready today"], { click: [0.9, 0.9] })]);
   const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : '{"step_1":{"action":"Open TextEdit window","detail":""},"step_2":{"action":"Send TextEdit window","detail":""}}' };
   assert.deepEqual((await writeSteps({ moments, engine })).steps.map((s) => s.action), ["Open TextEdit window", "Update TextEdit window"]);
 });
@@ -125,6 +126,34 @@ test("a change made to a window seen earlier is written down, not just the windo
   const name = moments[2].window;
   const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : JSON.stringify({ step_3: { action: name, detail: name } }) };
   const last = (await writeSteps({ moments, engine })).steps.at(-1);
-  assert.match(last.action, /^Update/);
-  assert.match(last.detail, /Status: Approved/);
+  assert.equal(last.action, "Change Status from “New” to “Approved”");
+});
+const say = (a, b, o) => lineChanges(shot(1, "Log", a), shot(2, "Log", b), o).map(sayChange);
+test("edits are read off the screen exactly", () => {
+  assert.deepEqual(say(["Log book", "Status: New"], ["Log book", "Status: Approved", "Delivery: Thursday"]), ["Change Status from “New” to “Approved”", "Add “Delivery: Thursday”"]);
+  assert.deepEqual(say(["New request", "Procedure code"], ["New request", "Procedure code 72148"]), ["Enter “72148” in Procedure code"]);
+  assert.deepEqual(say(["Log book", "Boxes: 10"], ["Log book", "Boxes: 11"]), ["Change Boxes from “10” to “11”"]);
+  assert.deepEqual(say(["Log book", "Total 10.5"], ["Log book", "Total 105"]), ["Change Total from “10.5” to “105”"]);
+});
+test("stray marks, new pages and text that appears by itself are not edits", () => {
+  assert.deepEqual(say(["Log book", "Status: New"], ["Log book ~", "Status: New."]), []);
+  assert.deepEqual(say(["Inbox", "Hello", "Lunch"], ["Settings", "Theme", "Sound"]), []);
+  assert.deepEqual(say(["News", "Weather"], ["News", "Weather", "Breaking story"]), []);
+  assert.deepEqual(say(["News", "Weather"], ["News", "Weather", "Relaunc... :"]), []);
+  const under = shot(2, "Log", ["News", "Notes"]);
+  under.lines.push(line("Call back", 0.24));
+  assert.deepEqual(lineChanges(shot(1, "Log", ["News", "Notes"]), under, { typed: true }).map(sayChange), ["Enter “Call back” in Notes"]);
+});
+test("private details in an edit stay hidden", async () => {
+  assert.equal(sayChange({ before: "Patient: [NAME]", after: "Patient: [NAME]", label: "" }), "Update Patient");
+  assert.equal(sayChange({ before: "Patient name", after: "Patient name [NAME]", label: "" }), "Enter the name in Patient name");
+});
+test("edits are worded without the AI, and clicking into the field is not a separate step", async () => {
+  const moments = toMoments([shot(1, "Log", ["Log book", "Status: New"]), shot(2, "Mail", ["Inbox"]), shot(3, "Log", ["Log book", "Status: New"], { click: [0.03, 0.21] }), shot(4, "Log", ["Log book", "Status: Approved"], { keys: 8 })]);
+  const asked = [];
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => { asked.push(p); return "{}"; } };
+  const guide = await writeSteps({ moments, engine });
+  assert.equal(guide.steps.length, 3);
+  assert.equal(guide.steps[2].action, "Change Status from “New” to “Approved”");
+  assert.match(asked[0], /these steps: 1, 2\./);
 });
