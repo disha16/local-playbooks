@@ -59,7 +59,7 @@ const escape = (s) => s.split(/[\s,;]+/).filter(Boolean).map(escapeWord).join("[
 export const wholeWords = (phrase) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(phrase)}(?![\\p{L}\\p{N}])`, "giu");
 
 // Words on buttons and menus that the model sometimes mistakes for a name.
-const SCREEN_WORDS = new Set(("local playbooks file edit view window help home search settings save submit cancel close open new next back " +
+const SCREEN_WORDS = new Set(("all local playbooks file edit view window help home search settings save submit cancel close open new next back " +
   "patient chart portal insurance payer request authorization status notes account login sign inbox sent drafts compose reply forward " +
   "sheet sheets docs doc drive calendar chrome google safari excel word outlook mail gmail epic teams slack zoom finder terminal claude " +
   "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +

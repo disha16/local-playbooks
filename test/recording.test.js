@@ -134,7 +134,7 @@ test("edits are read off the screen exactly", () => {
   assert.deepEqual(say(["Log book", "Status: New"], ["Log book", "Status: Approved", "Delivery: Thursday"]), ["Change Status from “New” to “Approved”", "Add “Delivery: Thursday”"]);
   assert.deepEqual(say(["New request", "Procedure code"], ["New request", "Procedure code 72148"]), ["Enter “72148” in Procedure code"]);
   assert.deepEqual(say(["Log book", "Boxes: 10"], ["Log book", "Boxes: 11"]), ["Change Boxes from “10” to “11”"]);
-  assert.deepEqual(say(["Log book", "Total 10.5"], ["Log book", "Total 105"]), ["Change Total from “10.5” to “105”"]);
+  assert.deepEqual(say(["Log book", "Total 10.5"], ["Log book", "Total 105"], { keyed: true }), ["Change Total from “10.5” to “105”"]);
 });
 test("stray marks, new pages and text that appears by itself are not edits", () => {
   assert.deepEqual(say(["Log book", "Status: New"], ["Log book ~", "Status: New."]), []);
@@ -224,4 +224,23 @@ test("a number that is private only because of its column heading is hidden", as
 test("the name of a clicked button comes from the app when it is shared", () => {
   const [m] = toMoments([shot(1, "Form", ["Something else"], { click: [0.02, 0.11], target: { role: "AXButton", name: "Submit request" } })]);
   assert.equal(m.clicked, "Submit request");
+});
+// A page in a notes app: a side list on the left, a title that shows a hint while empty.
+const page = (i, title, list, extra = {}) => ({ ...shot(i, "Chrome", [], extra), window: `Notes · ${extra.tab || "Untitled page"} - Docs`,
+  lines: [line("Relaunch to update"), line("3", 0.03), ...[...list, "New page"].map((t, n) => line(t, 0.25 + n * 0.04)), ...(title ? [title] : ["Add page", "title"]).map((t, n) => ({ ...line(t), b: [0.54, 0.22 + n * 0.05, 0.2, 0.04] }))] });
+test("one-character names are caught, even when typed just before the next click", async () => {
+  const click = (n) => ({ click: [0.03, 0.26 + n * 0.04] });
+  const moments = toMoments([page(1, "", ["Untitled page"]), page(2, "1", ["Untitled page"], { keys: 1 }), page(3, "1", ["Untitled page"], click(1)),
+    page(4, "", ["1", "Untitled page"], { keys: 1 }), page(5, "2", ["1", "Untitled page"], click(2)), page(6, "3", ["1", "2", "Untitled page"], { keys: 1 }), page(7, "3", ["1", "2", "3"], { tab: "3" })]);
+  const { steps } = await writeSteps({ moments, engine: { maxInputChars: 18000, complete: async () => "{}" } });
+  assert.deepEqual(steps.map((s) => s.action), ["Enter “1” in Add page title", "Click “New page”", "Enter “2” in Add page title", "Click “New page”", "Enter “3” in Add page title"]);
+});
+test("a changed page title is a rename, but opening another page is not", () => {
+  const said = (a, b) => toMoments([a, b]).flatMap((m) => m.changes).map(sayChange);
+  assert.deepEqual(said(page(1, "", ["Untitled page"]), page(2, "Budget", ["Budget"], { tab: "Budget" })), ["Rename “Untitled page” to “Budget”"]);
+  assert.deepEqual(said(page(1, "", ["Plan", "Untitled page"]), page(2, "Plan", ["Plan", "Untitled page"], { tab: "Plan" })), []);
+});
+test("text in a terminal is not a button", () => {
+  const [m] = toMoments([{ ...shot(1, "Terminal", ["unzip app"], { click: [0.02, 0.11] }), bundle: "com.apple.Terminal" }]);
+  assert.equal(m.clicked, "");
 });

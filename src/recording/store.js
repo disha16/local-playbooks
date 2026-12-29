@@ -50,7 +50,7 @@ export class Store {
       texts: [about.description || "", ...cells, ...moments.map((m) => m.window), ...[...used].map(shotText), ...moments.flatMap((m) => [m.clicked, ...m.fresh, ...[...m.changes, ...m.views.flatMap((v) => v.changes)].flatMap((c) => [c.before, c.after, c.label]), ...m.views.map((v) => v.text)])],
       onPart: (n, total) => total > 1 && onStep(`Hiding private details (${n} of ${total})`) });
     const hideChange = (c) => ({ before: hider.hide(c.before), after: hider.hide(c.after), label: hider.hide(c.label),
-      ...(c.column ? { column: c.column, row: hider.hide(c.row) } : {}), ...(c.newRow ? { newRow: true } : {}) });
+      ...(c.column ? { column: c.column, row: hider.hide(c.row) } : {}), ...(c.newRow ? { newRow: true } : {}), ...(c.renamed ? { renamed: true } : {}) });
     const safe = moments.map((m) => ({ ...m, window: hider.hide(m.window), clicked: hider.hide(m.clicked), fresh: m.fresh.map(hider.hide), views: m.views.map((v) => ({ text: hider.hide(v.text), changes: v.changes.map(hideChange) })),
       changes: m.changes.map(hideChange) }));
     const description = hider.hide(about.description || "");

@@ -68,11 +68,11 @@ const keyWords = (s) => [...new Set((s.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)
 const stem = (w) => w.slice(0, 5);
 
 /** True when most of the specific words in a sentence were really in the recording. Small models invent. */
-export function isBacked(sentence, source) {
+export function isBacked(sentence, source, share = 0.6) {
   const wanted = keyWords(sentence);
   if (!wanted.length) return true;
   const known = new Set((source.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []).map(stem));
-  return wanted.filter((w) => known.has(stem(w))).length / wanted.length >= 0.6;
+  return wanted.filter((w) => known.has(stem(w))).length / wanted.length >= share;
 }
 
 export function parseJson(reply) {
@@ -105,7 +105,7 @@ function editStep(m) {
 }
 
 /** A fragment such as "the Submit button", or an echo of these instructions, explains nothing. */
-const fullSentence = (s) => (s.split(" ").length >= 4 && /^[\p{Lu}\d“"]/u.test(s) && !/^(exact changes|step \d|screenshot \d|the screen shows)/i.test(s) ? s : "");
+const fullSentence = (s) => (s.split(" ").length >= 4 && !s.includes(" | ") && /^[\p{Lu}\d“"]/u.test(s) && !/^(exact changes|step \d|screenshot \d|the screen shows)/i.test(s) ? s : "");
 
 /** What was recorded, in fixed wording, for when the AI's own wording cannot be trusted. */
 function plainStep(m, previous) {
@@ -172,6 +172,9 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
     if (step.action !== previous.action || step.main.key !== previous.main.key || step.main.clicked || step.main.changes?.length) continue;
     previous.moments.push(...step.moments); previous.detail ||= step.detail; steps.splice(i, 1);
   }
+
+  // "Click the New page button" under "Click “New page”" adds nothing.
+  for (const s of steps) if (s.detail && isBacked(s.detail, `${s.action} ${s.main.window} ${s.main.app}`, 1)) s.detail = "";
 
   onStep("Writing the summary");
   const list = steps.map((s, i) => `${i + 1}. ${s.action}${s.detail ? ` – ${s.detail}` : ""}`).join("\n");
