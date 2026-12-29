@@ -25,6 +25,12 @@ export async function createNameDetector({ model = PRIVACY_MODEL, allowDownload 
     return null;
   }
   tf.env.allowRemoteModels = allowDownload;
+  if (cacheDir) {
+    // Some Transformers.js lookups ignore the per-call cache_dir, so set it globally too.
+    // Offline, read the finished download directly as a local model folder.
+    tf.env.cacheDir = cacheDir;
+    if (!allowDownload) tf.env.localModelPath = cacheDir;
+  }
   const classify = await tf.pipeline("token-classification", model, { dtype: "q4", device: "cpu",
     local_files_only: !allowDownload, ...(cacheDir ? {cache_dir: cacheDir} : {}), progress_callback: onProgress });
   const detect = (text) => classify(text, { aggregation_strategy: "simple" });
