@@ -120,3 +120,11 @@ test("a step never claims something was sent unless a button for it was clicked"
   const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : '{"step_1":{"action":"Open TextEdit window","detail":""},"step_2":{"action":"Send TextEdit window","detail":""}}' };
   assert.deepEqual((await writeSteps({ moments, engine })).steps.map((s) => s.action), ["Open TextEdit window", "Update TextEdit window"]);
 });
+test("a change made to a window seen earlier is written down, not just the window's name", async () => {
+  const moments = toMoments([shot(1, "Log", ["Supply request log", "Status: New"]), shot(2, "Mail", ["Inbox today"]), shot(3, "Log", ["Supply request log", "Status: Approved"])]);
+  const name = moments[2].window;
+  const engine = { maxInputChars: 18000, complete: async (_s, p) => p.includes("Steps that were recorded") ? "{}" : JSON.stringify({ step_3: { action: name, detail: name } }) };
+  const last = (await writeSteps({ moments, engine })).steps.at(-1);
+  assert.match(last.action, /^Update/);
+  assert.match(last.detail, /Status: Approved/);
+});

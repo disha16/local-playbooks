@@ -88,7 +88,7 @@ function plainStep(m, previous) {
 function plainAction(m, previous) {
   if (m.clicked) return { action: `Select “${m.clicked}”`, detail: `In ${m.app}.` };
   if (m.keys > 2) return { action: `Fill in the details in ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
-  if (previous?.window === m.window && previous?.app === m.app && m.fresh.length) return { action: `Update ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
+  if (m.changed || (previous?.window === m.window && previous?.app === m.app && m.fresh.length)) return { action: `Update ${m.window ? short(m.window, 60) : m.app}`, detail: "" };
   return { action: `Go to ${m.window ? short(m.window, 60) : m.app}`, detail: m.window ? `In ${m.app}.` : "" };
 }
 
@@ -121,10 +121,12 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
       const said = clean(w?.action), same = (a, b) => a.toLowerCase().replace(/\W/g, "") === b.toLowerCase().replace(/\W/g, "");
       // A heading copied off the screen is not an instruction, unless it is the button that was clicked.
       const copied = !action.main.clicked && [action.main.window, ...action.main.fresh].some((l) => same(l, said));
-      const source = `${describeAction(action)} ${description}`, detail = clean(w?.detail);
+      const source = `${describeAction(action)} ${description}`, wrote = clean(w?.detail);
+      // Repeating the name of the app or window explains nothing.
+      const detail = [action.main.window, action.main.app, said].some((l) => l && same(l, wrote)) ? "" : wrote;
       const good = said.split(" ").length >= 2 && !copied && isBacked(said, source) && !finalWithoutClick(said, action.main);
       const plain = plainStep(action.main, steps.at(-1)?.main);
-      steps.push({ action: good ? said : plain.action, detail: detail && isBacked(detail, source) && !same(detail, said) ? detail : good ? "" : plain.detail, moments: action.moments, main: action.main });
+      steps.push({ action: good ? said : plain.action, detail: detail && isBacked(detail, source) ? detail : plain.detail, moments: action.moments, main: action.main });
     }
   }
 

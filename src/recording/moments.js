@@ -31,7 +31,7 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
   let moments = [];
   for (const shot of shots) {
     const key = `${shot.bundle}|${shot.window}`;
-    const before = seen.get(key) || new Set();
+    const known = seen.has(key), before = seen.get(key) || new Set();
     const lines = shotText(shot).split("\n").filter(Boolean);
     const fresh = lines.filter((l) => !before.has(l.toLowerCase()));
     seen.set(key, new Set(lines.map((l) => l.toLowerCase())));
@@ -44,7 +44,7 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
       continue;
     }
     moments.push({ key, app: shot.app, window: clean(shot.window || ""), shot, start: shot.time, end: shot.time,
-      click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh });
+      click: Boolean(shot.click), clicked, keys: shot.keys || 0, fresh, changed: known && fresh.length > 0 });
   }
   for (const [i, m] of moments.entries()) m.end = Math.max(m.end, Math.min(moments[i + 1]?.start ?? m.end, m.end + 60e3));
   // Repeated clicks on nothing readable add no information.
