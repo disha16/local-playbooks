@@ -5,6 +5,8 @@ import { tableOf, tableChanges, sameColumns } from "./tables.js";
 const clean = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 /** Text reading is slightly uneven between pictures; stray marks are not a change. */
 const plain = (s) => clean(s).toLowerCase().replace(/(?!(?<=\d)[.,:/](?=\d))(?!-(?=\d))[^\p{L}\p{N}\s]/gu, "").replace(/\s+/g, " ").trim();
+/** For deciding whether two texts are the same: "Desk 4" is sometimes read as "Desk4". */
+const tight = (s) => plain(s).replace(/ /g, "");
 const words = (s) => clean(s).split(" ").filter(Boolean);
 const shared = (a, b) => { const x = words(a), y = words(b); let n = 0; while (n < x.length && n < y.length && plain(x[n]) === plain(y[n])) n++; return n; };
 const colonLabel = (s) => /^([^:]{2,40}):(?!\S*\/\/)(?:\s|$)/.exec(clean(s))?.[1];
@@ -28,8 +30,8 @@ export function findHints(shot) {
 export function lineChanges(before, after, { window = "", typed = false, keyed = typed, hints = [] } = {}) {
   if (!before || !after || before === after) return [];
   const oldTable = tableOf(before), nowTable = tableOf(after), inTable = sameColumns(oldTable, nowTable);
-  const cells = inTable ? tableChanges(oldTable, nowTable, (a, b) => plain(a) === plain(b), { typed }) : [];
-  const usable = (shot) => shot.lines.filter((l) => !inTable || !tableOf(shot).covered.has(l)).map((l) => ({ t: clean(l.t), p: plain(l.t), b: l.b })).filter((l) => l.p && !(window && l.p.includes(plain(window))));
+  const cells = inTable ? tableChanges(oldTable, nowTable, (a, b) => tight(a) === tight(b), { typed }) : [];
+  const usable = (shot) => shot.lines.filter((l) => !inTable || !tableOf(shot).covered.has(l)).map((l) => ({ t: clean(l.t), p: tight(l.t), b: l.b })).filter((l) => l.p && !(window && l.p.includes(tight(window))));
   const old = usable(before), now = usable(after);
   // One or two characters, such as a page named "3", can easily be on screen twice, so their place counts too.
   const isShort = (l) => l.p.length <= 2;
@@ -39,9 +41,9 @@ export function lineChanges(before, after, { window = "", typed = false, keyed =
   const shift = median(same.map((l) => l.b[1] - old.find((o) => o.p === l.p).b[1]));
   const changes = [], loose = [];
   // Typed where a hint is shown while empty: that is the field's name, however short the value is.
-  const hintAt = (l) => hints.find((h) => Math.abs(h.b[0] - l.b[0]) < 0.02 && Math.abs(h.b[1] - l.b[1]) < 0.02 && !plain(h.label).includes(l.p) && !hints.some((o) => plain(o.label).includes(l.p) && words(l.t).length > 1));
+  const hintAt = (l) => hints.find((h) => Math.abs(h.b[0] - l.b[0]) < 0.02 && Math.abs(h.b[1] - l.b[1]) < 0.02 && !tight(h.label).includes(l.p) && !hints.some((o) => tight(o.label).includes(l.p) && words(l.t).length > 1));
   const filled = keyed ? fresh.filter(hintAt).map((l) => ({ before: "", after: l.t, label: hintAt(l).label, hint: true })) : [];
-  const named = new Set(filled.map((c) => plain(c.after)));
+  const named = new Set(filled.map((c) => tight(c.after)));
   for (const l of fresh) {
     if (named.has(l.p)) continue; // the same name shown again, such as in a side list
     const label = colonLabel(l.t);

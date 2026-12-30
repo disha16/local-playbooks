@@ -94,6 +94,10 @@ async function askJson(engine, prompt, schema) {
 const FINAL = /^(send|submit|call|pay|delete|approve|cancel|confirm|place|order)\b/i;
 // A click is recorded exactly, so the AI may not claim one.
 const CLICK = /^(click|select|press|tap|choose|hit)\b/i;
+// Looking at something is not changing it, so these cannot stand for an edit.
+const LOOK = /^(open|go|check|review|see|view|navigate|look|read|find|switch)\b/i;
+// Under a click, an instruction of its own would be a step that was not recorded. Only what appeared may be explained.
+const ORDER = /^(open|go|check|review|see|view|navigate|look|read|find|switch|enter|type|fill|add|change|update|set|save|use|make|ensure|verify|create|start|write|copy|paste|send|submit|click|select|press|tap|choose|hit)\b/i;
 const finalWithoutClick = (said, m) => FINAL.test(said) && !(m.clicked.toLowerCase().includes(said.split(" ")[0].toLowerCase()));
 
 /** The exact edits, when they could be read off the screen. The AI is not asked to word these. */
@@ -149,7 +153,7 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
       if (edit) {
         // The AI may word an edit, but only if every value survives. Otherwise the fixed sentence is used.
         const said = clean(w?.action), more = fullSentence(clean(w?.detail)), all = describeAction(action), verb = said.split(" ")[0];
-        const kept = said.split(" ").length >= 2 && keepsChanges(`${said} ${more}`, action.main.changes, all) && isBacked(`${said} ${more}`, all) && !CLICK.test(said) && (!FINAL.test(said) || (/^(approve|cancel|confirm)$/i.test(verb) && changedTo(verb, action.main.changes)));
+        const kept = said.split(" ").length >= 2 && keepsChanges(`${said} ${more}`, action.main.changes, all) && isBacked(`${said} ${more}`, all) && !CLICK.test(said) && !LOOK.test(said) && (!FINAL.test(said) || (/^(approve|cancel|confirm)$/i.test(verb) && changedTo(verb, action.main.changes)));
         steps.push({ ...(kept ? { action: said, detail: more } : edit), moments: action.moments, main: action.main });
         continue;
       }
@@ -160,9 +164,10 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
       const source = describeAction(action), wrote = fullSentence(clean(w?.detail));
       // Repeating the name of the app or window explains nothing.
       const detail = [action.main.window, action.main.app, said].some((l) => l && same(l, wrote)) ? "" : wrote;
+      const extra = action.main.clicked && ORDER.test(detail);
       const good = !action.main.clicked && !CLICK.test(said) && said.split(" ").length >= 2 && !copied && isBacked(said, source) && !finalWithoutClick(said, action.main);
       const plain = plainStep(action.main, steps.at(-1)?.main);
-      steps.push({ action: good ? said : plain.action, detail: detail && isBacked(detail, source) ? detail : plain.detail, moments: action.moments, main: action.main });
+      steps.push({ action: good ? said : plain.action, detail: extra ? "" : detail && isBacked(detail, source) ? detail : plain.detail, moments: action.moments, main: action.main });
     }
   }
 

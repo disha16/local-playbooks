@@ -274,3 +274,15 @@ test("a plain title and summary survive, and rules are never made up from one re
   const bad = await run({ title: "Order printer paper", summary: "Ordered printer paper from the supplier.", open_items: [] });
   assert.ok(!/printer/.test(bad.title + bad.summary)); assert.ok(bad.title.startsWith("Update ")); assert.match(bad.summary, /Pending/);
 });
+test("a missing space is not a change", () => {
+  const rows = (status, desk) => [["Reference", "Procedure", "Status", "Desk"], ["PA-1", "MRI", status, "Desk 1"], ["PA-2", "CT", "Denied", desk]];
+  const [a, b] = [sheet(1, rows("New", "Desk 4")), sheet(2, rows("Approved", "Desk4"), { keys: 9 })];
+  assert.deepEqual(lineChanges(a, b, { typed: true }).map(sayChange), ["Change Status from “New” to “Approved” for PA-1"]);
+});
+test("an explanation under a click cannot add an instruction, and an edit is not called opening", async () => {
+  const run = async (moments, action, detail) => (await writeSteps({ moments, engine: { maxInputChars: 18000, complete: async (_s, p) => (p.includes("Steps that were recorded") ? "{}" : JSON.stringify({ step_1: { action, detail }, step_2: { action, detail } })) } })).steps;
+  const [click] = await run(toMoments([shot(1, "Excel", ["Home", "Open the workbook data"], { click: [0.02, 0.11] })]), "Click Home", "Open the workbook data in Excel.");
+  assert.equal(click.detail, "");
+  const edit = (await run(toMoments([shot(1, "Notes", ["Log", "Status: New", "Desk: One"]), shot(2, "Notes", ["Log", "Status: Approved", "Desk: Two"], { keys: 9 })]), "Open Notes", "Change Status from New to Approved and Desk from One to Two.")).at(-1);
+  assert.ok(!/^Open/.test(edit.action));
+});
