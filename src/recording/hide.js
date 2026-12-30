@@ -1,11 +1,21 @@
 // Decides which parts of the recorded text are private, once for the whole recording.
 // The same decision hides words in the text the AI reads and covers them in the pictures.
-import { findPrivatePhrases, wholeWords, SCREEN_WORDS } from "../names.js";
+import { findPrivatePhrases, findInLines, wholeWords, SCREEN_WORDS } from "../names.js";
 import { PATTERNS } from "../redact.js";
+
+// Capitalised words that are often listed with a comma but are not somebody's name.
+const ORDINARY = new Set([...SCREEN_WORDS, ...("approved denied rejected pending sent received submitted completed complete done draft active inactive urgent routine " +
+  "low medium high normal yes no none other all any left right male female review reviewed cancelled canceled scheduled confirmed referred on off true false " +
+  "red blue green black white orange yellow type size color font bold italic insert format data tools table row column total amount price quantity item items " +
+  "clinic hospital department insurance pharmacy radiology cardiology surgery lab labs imaging mri ct xray scan nurse doctor physician manager admin staff " +
+  "north south east west street road avenue inc llc ltd please thanks hello hi dear and or the to from for with by of in at").split(" ")]);
+const WORD = "\\p{Lu}[\\p{L}'’-]+";
+const SURNAME_FIRST = new RegExp(`(?:^|[:|]\\s*)((?:${WORD} ){0,2}${WORD}),\\s*(${WORD}(?: ${WORD})?)(?:\\s+\\p{Lu}\\.?)?(?=\\s*(?:$|[|(–—•·\\d]|- ))`, "gu");
 
 export async function createHider({ texts, detect, apps = [], cells = [], onPart }) {
   const unique = [...new Set(texts.flatMap((t) => t.split("\n")).map((l) => l.trim()).filter((l) => l.length > 1))];
-  const found = detect ? await findPrivatePhrases(unique.join("\n"), detect, { allow: apps, onPart }) : new Map();
+  const whole = unique.join("\n");
+  const found = detect ? new Map([...await findInLines(unique, detect, { allow: apps, context: whole, onPart }), ...await findPrivatePhrases(whole, detect, { allow: apps })]) : new Map();
   const rules = [];
   for (const [phrase, tag] of found) {
     rules.push([tag, wholeWords(phrase)]);
@@ -16,11 +26,14 @@ export async function createHider({ texts, detect, apps = [], cells = [], onPart
         rules.push([tag, wholeWords(piece)]);
     }
   }
-  // "Okafor, Chidi": the model often finds only one half of a name written surname first.
+  // "Okafor, Chidi": hidden even when the model finds neither half, unless the words are ordinary ones.
   const names = new Set([...found].filter(([, tag]) => tag === "NAME").flatMap(([phrase]) => phrase.split(/[\s,]+/)).map((w) => w.toLowerCase()));
-  for (const line of unique) for (const m of line.matchAll(/(?:^|[:|]\s*)(\p{Lu}[\p{L}'’-]+),\s*(\p{Lu}[\p{L}'’-]+)(?:\s+\p{Lu}\.?)?(?=\s*(?:$|\|))/gu)) {
-    const halves = [m[1], m[2]];
-    if (halves.some((w) => names.has(w.toLowerCase()))) for (const w of halves) if (!SCREEN_WORDS.has(w.toLowerCase())) rules.push(["NAME", wholeWords(w)]);
+  for (const line of unique) for (const [, surname, given] of line.matchAll(SURNAME_FIRST)) {
+    const parts = `${surname} ${given}`.split(" "), known = parts.some((w) => names.has(w.toLowerCase()));
+    if (!known && parts.some((w) => ORDINARY.has(w.toLowerCase()))) continue;
+    rules.push(["NAME", wholeWords(`${surname}, ${given}`)]);
+    // One half is certainly a name, so the other half is hidden wherever else it appears too.
+    if (known) for (const w of parts) if (w.length >= 3 && !ORDINARY.has(w.toLowerCase())) rules.push(["NAME", wholeWords(w)]);
   }
   // A value can be private only because of its column heading, such as a number under "MRN".
   for (const cell of cells) {

@@ -63,6 +63,7 @@ export const SCREEN_WORDS = new Set(("all local playbooks file edit view window 
   "patient chart portal insurance payer request authorization status notes account login sign inbox sent drafts compose reply forward " +
   "sheet sheets docs doc drive calendar chrome google safari excel word outlook mail gmail epic teams slack zoom finder terminal claude " +
   "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
+  "relaunch upgrade " +
   "name first last email phone address date birth member provider doctor").split(" "));
 
 /** "42" + "Lakeview Terrace" + "62704" side by side are one address, not three. */
@@ -78,7 +79,7 @@ function joinNeighbours(entities, text) {
 }
 
 /** Runs the detector and returns the private phrases found, as phrase -> tag. */
-export async function findPrivatePhrases(text, detect, { maxChars = 4000, minScore = 0.5, allow = [], onPart } = {}) {
+export async function findPrivatePhrases(text, detect, { maxChars = 4000, minScore = 0.5, allow = [], context = text, onPart } = {}) {
   const allowed = new Set([...SCREEN_WORDS, ...allow.flatMap((a) => a.toLowerCase().split(/[^\p{L}\p{N}]+/u))]);
   const found = new Map();
   const parts = splitByLines(text, maxChars);
@@ -99,11 +100,31 @@ export async function findPrivatePhrases(text, detect, { maxChars = 4000, minSco
       }
       for (const candidate of candidates) {
         // Five-digit procedure codes look like ZIP codes. Keep them: the steps need them.
-        if (tag === "ADDRESS" && /^\d{5}$/.test(candidate) && new RegExp(`\\b(?:CPT|HCPCS|procedure|proc|code)\\b[^\\n\\d]{0,12}${candidate}\\b`, "i").test(text)) continue;
+        const code = /^(?:(?:CPT|HCPCS)\s*)?(\d{5})$/i.exec(candidate)?.[1];
+        if (code && (tag === "ADDRESS" || tag === "ID") && new RegExp(`\\b(?:CPT|HCPCS|procedure|proc|code)\\b[^\\n\\d]{0,12}${code}\\b`, "i").test(context)) continue;
+        // "Approved" is not a date.
+        if (tag === "DATE" && !/\d/.test(candidate)) continue;
         const words = candidate.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
         if (tag === "NAME" && (words.length === 0 || words.every((w) => allowed.has(w)))) continue;
         found.set(candidate, tag);
       }
+    }
+  }
+  return found;
+}
+
+/**
+ * Checks each line by itself. In a long, messy text the model can miss a name that it finds easily
+ * when the line stands alone. Alone, it is also quicker to call ordinary words private, so it has to be surer.
+ */
+export async function findInLines(lines, detect, { minScore = 0.8, onPart, ...options } = {}) {
+  const found = new Map();
+  const worth = lines.filter((l) => /\p{L}{2,}/u.test(l) && /[\p{Lu}@]/u.test(l));
+  for (const [i, line] of worth.entries()) {
+    if (i % 10 === 0) onPart?.(i + 1, worth.length);
+    for (const [phrase, tag] of await findPrivatePhrases(line, detect, { ...options, minScore })) {
+      // A bare number needs the text around it to be understood; the check of the whole text decides those.
+      if (!/^\d{1,5}$/.test(phrase)) found.set(phrase, tag);
     }
   }
   return found;

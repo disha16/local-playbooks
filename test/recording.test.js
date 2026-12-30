@@ -253,3 +253,15 @@ test("both halves of a name written surname first are hidden", async () => {
 test("single characters stay in the screen text", () => {
   assert.deepEqual(shotText(shot(1, "Chrome", ["Pages", "1", "•"])).split("\n"), ["Pages", "1"]);
 });
+test("a surname-first name is hidden even when the model finds neither half, in text and pictures", async () => {
+  const texts = ["Okafor, Chidi", "Patient: De La Cruz, Maria", "DELGADO, ROSA 04/12", "Status: Sent, Pending", "Delivery: Thursday, front desk", "Chrome, Safari"];
+  const hider = await createHider({ texts, detect: async () => [] });
+  assert.ok(!/Okafor|Chidi|Cruz|Maria|DELGADO|ROSA/.test(hider.hide(texts.slice(0, 3).join("\n"))));
+  assert.equal(hider.hide(texts.slice(3).join("\n")), texts.slice(3).join("\n"));
+  assert.equal(hider.boxes([{ t: "Okafor, Chidi", w: [{ s: 0, e: 6, b: [0, 0, 0.1, 0.1] }, { s: 7, e: 12, b: [0.1, 0, 0.1, 0.1] }] }]).length, 2);
+});
+test("a name missed in the whole text is caught when its line is checked alone", async () => {
+  const detect = async (t) => (t.includes("\n") ? [] : t.includes("Omar") ? [{ entity_group: "private_person", word: "Omar", score: 0.95 }] : t === "Status: Approved" ? [{ entity_group: "private_date", word: "Approved", score: 0.95 }] : t.includes("Plan") ? [{ entity_group: "private_person", word: "Plan", score: 0.6 }] : []);
+  const hider = await createHider({ texts: ["Call Omar today", "Status: Approved", "Plan"], detect });
+  assert.equal(hider.hide("Call Omar today\nStatus: Approved\nPlan"), "Call [NAME] today\nStatus: Approved\nPlan");
+});
