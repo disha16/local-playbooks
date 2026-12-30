@@ -1,6 +1,6 @@
 // Decides which parts of the recorded text are private, once for the whole recording.
 // The same decision hides words in the text the AI reads and covers them in the pictures.
-import { findPrivatePhrases, wholeWords } from "../names.js";
+import { findPrivatePhrases, wholeWords, SCREEN_WORDS } from "../names.js";
 import { PATTERNS } from "../redact.js";
 
 export async function createHider({ texts, detect, apps = [], cells = [], onPart }) {
@@ -15,6 +15,12 @@ export async function createHider({ texts, detect, apps = [], cells = [], onPart
       if (piece !== phrase && piece.length >= 3 && (tag !== "NAME" || /^\p{Lu}/u.test(piece)) && !(tag === "ADDRESS" && /^\d+$/.test(piece)))
         rules.push([tag, wholeWords(piece)]);
     }
+  }
+  // "Okafor, Chidi": the model often finds only one half of a name written surname first.
+  const names = new Set([...found].filter(([, tag]) => tag === "NAME").flatMap(([phrase]) => phrase.split(/[\s,]+/)).map((w) => w.toLowerCase()));
+  for (const line of unique) for (const m of line.matchAll(/(?:^|[:|]\s*)(\p{Lu}[\p{L}'’-]+),\s*(\p{Lu}[\p{L}'’-]+)(?:\s+\p{Lu}\.?)?(?=\s*(?:$|\|))/gu)) {
+    const halves = [m[1], m[2]];
+    if (halves.some((w) => names.has(w.toLowerCase()))) for (const w of halves) if (!SCREEN_WORDS.has(w.toLowerCase())) rules.push(["NAME", wholeWords(w)]);
   }
   // A value can be private only because of its column heading, such as a number under "MRN".
   for (const cell of cells) {

@@ -15,8 +15,11 @@ export async function readShots(folder) {
 const clean = (s) => s.replace(/\s+/g, " ").trim();
 export const shotText = (shot) => {
   const table = tableOf(shot);
-  return [...shot.lines.filter((l) => !table?.covered.has(l)).map((l) => clean(l.t)).filter((t) => t.length > 1), ...(table ? tableLines(table) : [])].join("\n");
+  return [...shot.lines.filter((l) => !table?.covered.has(l)).map((l) => clean(l.t)).filter((t) => t.length > 1 || /[\p{L}\p{N}]/u.test(t)), ...(table ? tableLines(table) : [])].join("\n");
 };
+
+/** The same lines without single characters, which come and go too easily to compare by. */
+const steadyLines = (shot) => shotText(shot).split("\n").filter((l) => l.length > 1);
 
 /** The text under (or right next to) a click. */
 export function clickedText(shot) {
@@ -43,7 +46,7 @@ export function clickedText(shot) {
 
 /** The screenshots worth reading in one moment, each with what changed since the one before. Half-typed ones are left out. */
 function toViews(shots, base, options, max = 4) {
-  const has = (shot) => new Set(shotText(shot).split("\n"));
+  const has = (shot) => new Set(steadyLines(shot));
   let kept = shots.filter((shot, i) => {
     if (!i || i === shots.length - 1) return true;
     const before = has(shots[i - 1]), next = has(shots[i + 1]), fresh = [...has(shot)].filter((l) => !before.has(l));
@@ -62,7 +65,7 @@ export function toMoments(shots, { maxMoments = 60 } = {}) {
   for (const shot of shots) {
     const key = `${shot.bundle}|${shot.window}`;
     const known = seen.has(key), before = seen.get(key) || new Set();
-    const lines = shotText(shot).split("\n").filter(Boolean);
+    const lines = steadyLines(shot);
     const fresh = lines.filter((l) => !before.has(l.toLowerCase()));
     seen.set(key, new Set(lines.map((l) => l.toLowerCase())));
     const base = latest.get(key) || shot;

@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { redact } from "../src/redact.js";
 import { redactNames, findPrivatePhrases } from "../src/names.js";
 import { createHider } from "../src/recording/hide.js";
-import { toMoments } from "../src/recording/moments.js";
+import { shotText, toMoments } from "../src/recording/moments.js";
 import { toActions, writeSteps, parseJson, isBacked } from "../src/recording/steps.js";
 import { tableOf, tableLines } from "../src/recording/tables.js";
 import { lineChanges, sayChange, keepsChanges } from "../src/recording/changes.js";
@@ -243,4 +243,13 @@ test("a changed page title is a rename, but opening another page is not", () => 
 test("text in a terminal is not a button", () => {
   const [m] = toMoments([{ ...shot(1, "Terminal", ["unzip app"], { click: [0.02, 0.11] }), bundle: "com.apple.Terminal" }]);
   assert.equal(m.clicked, "");
+});
+test("both halves of a name written surname first are hidden", async () => {
+  const detect = async (t) => (t.includes("Okafor") ? [{ entity_group: "private_person", word: "Okafor", score: 0.9 }] : []);
+  const hider = await createHider({ texts: ["Okafor, Chidi", "Hello Chidi", "Okafor, Patient", "Status: Sent, Pending"], detect });
+  assert.ok(!/Chidi|Okafor/.test(hider.hide("Okafor, Chidi\nHello Chidi")));
+  assert.equal(hider.hide("Patient: new\nStatus: Sent, Pending"), "Patient: new\nStatus: Sent, Pending");
+});
+test("single characters stay in the screen text", () => {
+  assert.deepEqual(shotText(shot(1, "Chrome", ["Pages", "1", "•"])).split("\n"), ["Pages", "1"]);
 });
