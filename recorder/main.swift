@@ -349,6 +349,15 @@ case "read":
     guard let file = option("--image"), let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: file) as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil), let lines = try? readText(image) else { exit(2) }
     say(["width": image.width, "height": image.height, "lines": lines])
+case "warm":
+    // The first text reading after an install can take 20 seconds while macOS prepares it. Done ahead, no screenshot is missed.
+    let sample = NSImage(size: NSSize(width: 400, height: 80), flipped: false) { area in
+        NSColor.white.setFill(); area.fill()
+        ("Local Playbooks 123" as NSString).draw(at: NSPoint(x: 20, y: 25), withAttributes: [.font: NSFont.systemFont(ofSize: 28), .foregroundColor: NSColor.black])
+        return true
+    }
+    guard let image = sample.cgImage(forProposedRect: nil, context: nil, hints: nil), let lines = try? readText(image) else { exit(2) }
+    say(["ready": !lines.isEmpty])
 case "record":
     guard let out = option("--out") else { exit(64) }
     guard CGPreflightScreenCaptureAccess() else { say(["event": "error", "error": "permission"]); exit(3) }

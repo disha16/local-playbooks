@@ -265,3 +265,12 @@ test("a name missed in the whole text is caught when its line is checked alone",
   const hider = await createHider({ texts: ["Call Omar today", "Status: Approved", "Plan"], detect });
   assert.equal(hider.hide("Call Omar today\nStatus: Approved\nPlan"), "Call [NAME] today\nStatus: Approved\nPlan");
 });
+test("a plain title and summary survive, and rules are never made up from one recording", async () => {
+  const sheetAt = (i, status, extra) => sheet(i, [["Reference", "Procedure", "Status"], ["PA-1", "MRI", status], ["PA-2", "CT", "Denied"]], extra);
+  const moments = toMoments([sheetAt(1, "New"), sheetAt(2, "Pending", { keys: 8 })]);
+  const run = (reply) => writeSteps({ moments, engine: { maxInputChars: 18000, complete: async (_s, p) => (p.includes("Steps that were recorded") ? JSON.stringify(reply) : "{}") } });
+  const good = await run({ title: "Update status", summary: "Updated the status for one ticket.", decisions: ["If the status is New, change it to Pending"], open_items: [] });
+  assert.deepEqual([good.title, good.summary, good.decisions], ["Update status", "Updated the status for one ticket.", []]);
+  const bad = await run({ title: "Order printer paper", summary: "Ordered printer paper from the supplier.", open_items: [] });
+  assert.ok(!/printer/.test(bad.title + bad.summary)); assert.ok(bad.title.startsWith("Update ")); assert.match(bad.summary, /Pending/);
+});

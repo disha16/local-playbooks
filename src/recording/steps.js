@@ -15,8 +15,8 @@ const STEP = { type: "object", required: ["action", "detail"], properties: { act
 /** Names every step in the answer, so the AI cannot skip one or add one. */
 const stepsSchema = (numbers) => ({ type: "object", required: numbers.map((n) => `step_${n}`), properties: Object.fromEntries(numbers.map((n) => [`step_${n}`, STEP])) });
 const OVERVIEW_SCHEMA = {
-  type: "object", required: ["title", "summary", "decisions", "open_items"],
-  properties: { title: { type: "string" }, summary: { type: "string" }, decisions: { type: "array", items: { type: "string" } }, open_items: { type: "array", items: { type: "string" } } },
+  type: "object", required: ["title", "summary", "open_items"],
+  properties: { title: { type: "string" }, summary: { type: "string" }, open_items: { type: "array", items: { type: "string" } } },
 };
 
 const short = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
@@ -109,7 +109,7 @@ const fullSentence = (s) => (s.split(" ").length >= 4 && !s.includes(" | ") && /
 
 /** What was recorded, in fixed wording, for when the AI's own wording cannot be trusted. */
 function plainStep(m, previous) {
-  const lines = m.fresh.filter((l) => l !== m.window && l.length > 6 && /[a-z]/i.test(l)).slice(-3);
+  const lines = m.fresh.filter((l) => l !== m.window && !l.startsWith("| ") && l.length > 6 && /[a-z]/i.test(l)).slice(-3);
   const step = plainAction(m, previous);
   return { ...step, detail: lines.length ? `The screen shows: ${short(lines.join("; "), 200)}` : step.detail };
 }
@@ -180,14 +180,19 @@ Answer with JSON: {${numbers.map((n) => `"step_${n}":{"action":"...","detail":".
   const list = steps.map((s, i) => `${i + 1}. ${s.action}${s.detail ? ` – ${s.detail}` : ""}`).join("\n");
   let overview = {};
   try {
-    overview = await askJson(engine, `${about}Steps that were recorded:\n${short(list, budget)}\n\nAnswer with JSON: {"title":"name of the task, at most 8 words","summary":"2 or 3 plain sentences saying what was done","decisions":["if/then rules the steps clearly show"],"open_items":["things clearly left unfinished"]}. Use empty lists when the steps do not show any.`, OVERVIEW_SCHEMA);
+    overview = await askJson(engine, `${about}Steps that were recorded:\n${short(list, budget)}\n\nAnswer with JSON: {"title":"name of the task, at most 8 words","summary":"2 or 3 plain sentences saying what was done","open_items":["things clearly left unfinished"]}. Use empty lists when the steps do not show any.`, OVERVIEW_SCHEMA);
   } catch (error) { if (!(error instanceof SyntaxError || /usable answer/.test(error.message))) throw error; }
   const recorded = `${list} ${description} ${moments.map((m) => `${m.app} ${m.window} ${m.fresh.join(" ")}`).join(" ")}`;
-  const backed = (v) => (isBacked(clean(v), recorded) ? clean(v) : "");
+  // Everyday words for doing something do not have to be on the screen. What it was done to does.
+  const doing = /\b(updat|chang|edit|modif|creat|add|enter|fill|open|review|check|record|complet|set|made|mak)\w*|\b(one|two|three|four|five|several|request|ticket|item|entr(y|ie)|task|detail|record|row)s?\b/gi;
+  const backed = (v) => (clean(v) && isBacked(clean(v).replace(doing, " "), recorded) ? clean(v) : "");
+  const edits = steps.filter((s) => s.main.changes?.length), place = short((edits[0] || steps[0])?.main.window || (edits[0] || steps[0])?.main.app || "", 60);
   const strings = (v) => (Array.isArray(v) ? v : []).filter((x) => typeof x === "string").map(backed).filter((x) => x.length > 3 && !/^(none|n\/a|no )/i.test(x)).slice(0, 8);
   return {
-    title: short(backed(overview.title) || short(description, 60) || "Recorded task", 90),
-    summary: backed(overview.summary), decisions: strings(overview.decisions), openItems: strings(overview.open_items),
+    title: short(backed(overview.title) || short(description, 60) || (place ? `${edits.length ? "Update" : "Work in"} ${place}` : "Recorded task"), 90),
+    summary: backed(overview.summary) || edits.slice(0, 3).map((s) => `${s.main.changes.length === 1 ? s.detail.replace(/\.$/, "") || s.action : s.action}.`).join(" "),
+    decisions: [], // one recording cannot show a rule, and small models make them up
+    openItems: strings(overview.open_items),
     steps: steps.map((s) => ({ ...s, picture: s.main, seconds: Math.round(s.moments.reduce((t, m) => t + (m.end - m.start), 0) / 1000) })),
   };
 }

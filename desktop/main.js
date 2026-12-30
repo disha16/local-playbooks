@@ -1,7 +1,7 @@
 import {app,BrowserWindow,ipcMain,dialog,shell,session,systemPreferences,safeStorage} from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {HARD_MIN_DISK_BYTES,HARD_MIN_DISK_BYTES_REMOTE_AI,SetupManager,preflight} from '../src/setup.js';
 import {captureDirectory} from '../src/desktop-capture.js';
@@ -70,6 +70,7 @@ app.whenReady().then(async()=>{
   const screenAllowed=()=>{if(!isMac)return false;try{return JSON.parse(spawnSync(binary,['check'],{encoding:'utf8',timeout:5000}).stdout).screen===true;}catch{return false;}};
   const permissions=()=>({screen:screenAllowed()?'granted':'not granted',microphone:systemPreferences.getMediaAccessStatus('microphone'),accessibility:isMac&&systemPreferences.isTrustedAccessibilityClient(false)?'granted':'off (optional)'});
   const check=async()=>{const {config}=await readAi();return preflight({tools:[['Screen recorder',binary]],dataDir:payload,hardMinBytes:config.provider==='local'?HARD_MIN_DISK_BYTES:HARD_MIN_DISK_BYTES_REMOTE_AI});};
+  if(isMac)spawn(binary,['warm'],{stdio:'ignore'}).on('error',()=>{}).unref(); // so the first recording misses nothing
   recorder=new ScreenRecorder({binary,exclude:[APP_ID],onUpdate:s=>send('record-state',s)});
   const nameDetector=async options=>{
     const detector=await createNameDetector({cacheDir:modelEnvironment.LOCAL_PLAYBOOKS_PRIVACY_CACHE,...options});
